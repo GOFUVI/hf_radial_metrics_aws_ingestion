@@ -52,33 +52,28 @@ GeoParquet is an open format based on Apache Parquet that enables efficient and 
 
 Although other HF-Radar products—such as gridded surface-current fields—are typically stored in NetCDF (the de facto standard for multi-dimensional scientific data, using CF metadata conventions to describe time, latitude, longitude, depth and variable attributes), there is, to our knowledge, no established standard for Radial Metrics. Because NetCDF is less efficient than GeoParquet when processing massive volumes of individual echoes, we have chosen GeoParquet as the ingestion format for LLUV Radial Metrics.
 
-## GeoParquet v1.1.0 at a Glance
+## GeoParquet v1.1.0 Implementation Details
 
-GeoParquet v1.1.0 is a standardized way to store geospatial data in Apache Parquet files by adding a `geo` metadata block that describes how geometry columns should be interpreted. It builds on Apache Parquet, an open-source, column-oriented data format optimized for compression and query speed, and uses Well-Known Binary (WKB) for portable geometry encoding.
+In this repository we’ve adhered strictly to the GeoParquet v1.1.0 conventions for our single WKB-encoded POINT geometry column named `geometry`. Since each return echo from the radar is assumed to originate at a specific location in space, we model it as a 2D point—hence the use of the POINT geometry type.
 
 ### 1. File-level metadata
+- **`geo.version`** is set to `"1.1.0"` to indicate the spec version we implement.
+- **`geo.primary_column`** is `"geometry"`, designating our main spatial field.
+- **`geo.columns`** contains one entry keyed by `"geometry"`, mapping to its column metadata.
 
-- **`geo.version`**: Must be `"1.1.0"` to match the spec version :contentReference[oaicite:3]{index=3}.  
-- **`geo.primary_column`**: Specifies the name of the main geometry column (e.g. `geometry`) :contentReference[oaicite:4]{index=4}.  
-- **`geo.columns`**: An object mapping each geometry column name to its metadata definition :contentReference[oaicite:5]{index=5}.  
+### 2. Schema and physical layout
+- The `geometry` column is declared at the top level of the Parquet schema—no nesting inside structs or lists.
+- Repetition is **REQUIRED** (every row must have exactly one geometry).
+- The Parquet physical type for `geometry` is **`BYTE_ARRAY`**, used to store WKB bytes.
+- Coordinate axis order is enforced as (x, y) = (longitude, latitude), matching OGC:CRS84 conventions.
 
-### 2. Schema and column placement
+### 3. Geometry column metadata (`geo.columns["geometry"]`)
+- **`encoding`**: `"WKB"` (Well-Known Binary).
+- **`geometry_types`**: `["Point"]` to reflect our 2D point data, representing the assumed origin of each echo.
+- **`crs`**: omitted (or set to `null`), defaulting to OGC:CRS84/WGS84 for lon/lat coordinates.
+- **`bbox`**: omitted, since per-row bounding boxes are not required for POINT-only datasets (readers will derive extents as needed).
 
-- Geometry columns must be top-level fields in the Parquet schema (no nesting inside structs or lists)  .  
-- Repeated geometries are not allowed.
-- The physical Parquet type for WKB geometry data is **`BYTE_ARRAY`**.  
-- Axis order for coordinates in WKB is always (x, y) = (longitude, latitude), overriding any CRS-defined axis order and matching the conventions of OGC:CRS84.  
-
-### 3. Geometry column metadata
-
-Within the `geo.columns["geometry"]` block:
-
-- **`encoding`**: Must be `"WKB"` for Well-Known Binary formats.  
-- **`geometry_types`**: An array listing the geometry types present (here, `["Point"]`).  
-- **`crs`**: An optional PROJJSON object defining the coordinate reference system; if omitted or `null`, OGC:CRS84 (equivalent to EPSG:4326 but with lon/lat axis order) is assumed.  
-- **`bbox`**: An optional bounding box for the column, specified as `[xmin, ymin, xmax, ymax]` following GeoJSON conventions.  
-
-This minimal metadata set ensures that any GeoParquet-compliant reader can validate the file version, locate the primary geometry column, parse WKB POINT data correctly, and leverage Parquet’s columnar performance for efficient querying and compression.
+With these settings, any GeoParquet-compliant reader can validate our files as v1.1.0, locate the `geometry` column, parse each POINT’s WKB correctly, and leverage Parquet’s columnar performance for efficient spatial querying.
 
 
 
