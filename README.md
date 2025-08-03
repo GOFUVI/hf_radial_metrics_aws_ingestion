@@ -42,17 +42,17 @@ The end result is a set of Athena tables that provide interactive, SQL-based acc
 
 ## Why GeoParquet?
 
-GeoParquet is an open format based on Apache Parquet that enables efficient and scalable storage of geospatial data. It leverages Parquet’s columnar architecture to provide compression and fast access to large volumes of information, while maintaining compatibility with the Apache Arrow and Parquet ecosystems.
+GeoParquet is an open format based on Apache Parquet that enables efficient and scalable storage of geospatial data. It leverages Parquet’s columnar architecture for compression and fast access to large volumes of information, while remaining fully compatible with the Apache Arrow and Parquet ecosystems. By embedding geometry-specific metadata (points, lines, polygons) directly within the Parquet schema, GeoParquet makes spatial data immediately interpretable by libraries such as GDAL, GeoPandas and others across multiple languages (Python, Java, C++), without sacrificing performance or advanced spatial operations.
 
-This format embeds geometry‑specific metadata (e.g., points, lines, polygons) within the Parquet schema, making it easy to interpret by geospatial libraries such as GDAL, GeoPandas, and others across multiple languages (Python, Java, C++). Users can thus read and write GeoParquet files without sacrificing performance or advanced spatial operations.
+**Key advantages of GeoParquet include:**
 
-Key advantages of GeoParquet include:
+* **Efficiency and compression**: Columnar storage dramatically reduces file sizes and boosts read/write speeds.
+* **Interoperability**: As an open, widely supported standard, GeoParquet integrates seamlessly into diverse platforms and tools.
+* **Scalability**: Designed for very large datasets, GeoParquet is ideal for data pipelines, geospatial analysis, and Big Data applications.
 
-* **Efficiency and compression**: The columnar representation significantly reduces file size and improves read/write speed.
-* **Interoperability**: As an open, widely supported standard, GeoParquet data can be integrated into various platforms and tools.
-* **Scalability**: Designed for large datasets, GeoParquet is ideal for data pipelines, geospatial analysis, and Big Data applications.
+Although other HF-Radar products—such as gridded surface-current fields—are typically stored in NetCDF (the de facto standard for multi-dimensional scientific data, using CF metadata conventions to describe time, latitude, longitude, depth and variable attributes), there is, to our knowledge, no established standard for Radial Metrics. Because NetCDF is less efficient than GeoParquet when processing massive volumes of individual echoes, we have chosen GeoParquet as the ingestion format for LLUV Radial Metrics.
 
-Si bien otros datos de HF-Radar como las corrientes se suelen almacenar en formato NetCDF y existen estándares en la comunidad científica para ello, no existe, hasta donde sabemos, un estándar para el almacenamiento y procesado de Radial Metrics. NetCDF (Network Common Data Form) is the de facto standard for storing multi-dimensional scientific data such as HF-Radar time‑series and gridded oceanographic fields. It uses a self-describing model with CF (Climate and Forecast) metadata conventions to encode dimensions (time, latitude, longitude, depth) and variable attributes. Dado que NetCDF es menos eficiente que GeoParquet a la hora de procesar cantidades masivas de datos, hemos elegido este último para la ingestión de los datos.
+
 
 ## Prerequisites
 
