@@ -21,9 +21,9 @@ By default, both CODAR’s software and SeaSondeR export Radial Metrics in the *
 2. A **main table** of individual Radial Metrics (each echo’s bearing, range, signal strength, etc.).  
 3. A **secondary summary table** grouping echoes by range bins, providing aggregate statistics per distance.
 
-While human-readable, LLUV is not optimized for large-scale analyses, so pre-ingestion into a more efficient, read-oriented format is essential for any workflow that handles extended time series.
+While human-readable, LLUV (like CSV) is not optimized for large-scale analyses [2](#ref2), so pre-ingestion into a more efficient, read-oriented format is essential for any workflow that handles extended time series.
 
-This repository provides two client scripts to ingest HF-Radar LLUV Radial Metrics into AWS data stores as GeoParquet v1.1.0 [2](#ref2) files—leveraging **AWS S3** for raw and processed storage, **AWS Glue** for ETL (extract-transform-load), and **AWS Athena** for serverless querying—and to register the resulting tables for high-performance processing:
+This repository provides two client scripts to ingest HF-Radar LLUV Radial Metrics into AWS data stores as GeoParquet v1.1.0 [3](#ref3) files—leveraging **AWS S3** for raw and processed storage, **AWS Glue** for ETL (extract-transform-load), and **AWS Athena** for serverless querying—and to register the resulting tables for high-performance processing:
 
 - **`scripts/ingest_hf.sh`**  
   Launches an AWS Glue PySpark job to:  
@@ -234,7 +234,8 @@ This software is provided "as is", without warranty of any kind, express or impl
 
 <ol>
 <li id="ref1">Herrera Cortijo, J. L., Fernández-Baladrón, A., Rosón, G., Gil Coto, M., Dubert, J., & Varela Benvenuto, R. (2025). SeaSondeR: Radial Metrics from SeaSonde HF-Radar Data (v0.2.9). Zenodo. https://doi.org/10.5281/zenodo.16455051</li>
-<li id="ref2">GeoParquet Specification (OGC) v1.1.0: Defined by the Open Geospatial Consortium. Available at [https://geoparquet.org/releases/v1.1.0/](https://geoparquet.org/releases/v1.1.0/).</li>
+<li id="ref2">CSV Files for Storage? No Thanks. There’s a Better Option[https://towardsdatascience.com/csv-files-for-storage-no-thanks-theres-a-better-option-72c78a414d1d](https://towardsdatascience.com/csv-files-for-storage-no-thanks-theres-a-better-option-72c78a414d1d)</li>
+<li id="ref3">GeoParquet Specification (OGC) v1.1.0: Defined by the Open Geospatial Consortium. Available at [https://geoparquet.org/releases/v1.1.0/](https://geoparquet.org/releases/v1.1.0/).</li>
 </ol>
 
 ---
