@@ -1,0 +1,8 @@
+FROM python:3.11-slim
+
+RUN pip install --no-cache-dir "pystac[validation]"
+
+WORKDIR /app
+COPY create_station_catalog.py /app/
+
+ENTRYPOINT ["python", "/app/create_station_catalog.py"]
