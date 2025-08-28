@@ -1,37 +1,58 @@
 #!/usr/bin/env python3
-# -----------------------------------------------------------------------------
-# parse_lluv_to_parquet_radial_metrics.py
-# -----------------------------------------------------------------------------
-# Description:
-#   AWS Glue ETL job script to parse LLUV formatted radial metrics and RNG info
-#   files from S3, transform them into Spark DataFrames, and write results in
-#   Parquet format partitioned for Athena queries.
-#
-# Usage (AWS Glue job parameters):
-#   JOB_NAME: Glue job name.
-#   INPUT_PREFIX: S3 prefix to LLUV files (e.g., s3://bucket/hf_processing/.../Radial_Metrics/*).
-#   BUCKET_NAME: S3 bucket name for output Parquet files.
-#   MAX_RANGE: Optional maximum RNGE filter (float).
-#   BEAR_VALUES: Optional semicolon-separated BEAR range filters (e.g., "min-max;min2-max2;..."). Default: "0-360".
-#   PARQUET_PREFIX: S3 prefix under BUCKET_NAME for Parquet outputs (default: parquet).
-#   COLUMNS: Optional comma-separated list of radial_metrics columns to import (e.g., "LOND,LATD,SPRC").
-#            Defaults to importing LOND, LATD, SPRC, SPDC, Pwr, pos_bragg, RNGE, BEAR.
-#            LOND and LATD are always used for geometry computation and dropped after if not requested;
-#            pos_bragg is always included for partitioning.
-#   SITE_LONGITUDE: Station longitude used to build header geometry.
-#   SITE_LATITUDE: Station latitude used to build header geometry.
-#   COLLECTION: Optional STAC collection ID for items; if not provided, defaults to station code plus start and end timestamps.
-#   STAC_ITEM_PROPERTIES_JSON: Optional path to JSON file with additional STAC item properties; fields that duplicate generated ones will be ignored.
-#   STAC_COLLECTION_PROPERTIES_JSON: Optional path to JSON file with additional STAC collection properties; fields that duplicate generated ones will be ignored.
-#   RNGE and BEAR columns are used for filtering and dropped after filters if not requested via COLUMNS.
-#   Pwr is only computed if 'Pwr' is among requested columns or if COLUMNS parameter is not specified (default behavior).
-#
-# Dependencies:
-#   awsglue (AWS Glue Python library), pyspark.
-#
-# Environment:
-#   Configure AWS Glue job with the required IAM roles and permissions to read/write S3.
-# -----------------------------------------------------------------------------
+"""AWS Glue job: parse LLUV radial metrics into GeoParquet + STAC.
+
+Overview
+--------
+This script ingests LLUV-formatted radial metrics text files from an S3 prefix,
+parses them into three Spark DataFrames (header metadata, radial metrics, and
+range info), applies optional filters, and writes the results to S3 as
+partitioned Parquet/GeoParquet datasets that are queryable by Amazon Athena.
+In parallel, it generates a STAC collection and timestamped STAC items for the
+three datasets, including Table and Geo metadata and cross-navigation links.
+
+Pipeline stages (high-level)
+----------------------------
+1) Read: Load raw LLUV files from S3 as whole texts.
+2) Parse: Convert text to header/radial/rng_info rows using ``lluv_parser``.
+3) Spark DF: Cast types, add row IDs and geometries, enrich with header values.
+4) Filter: Apply optional ``MAX_RANGE`` and bearing ranges to radial metrics.
+5) Geometry: Build point geometry for radial metrics and multiline geometry for
+   range info (per timestamp and range cell) encoded as WKB.
+6) Stats: Compute bounding boxes and per-timestamp row counts for STAC.
+7) STAC: Build a collection and timestamped items with Table + Geo metadata and
+   cross-links between radial_metrics, header, and rng_info items.
+8) Write: Persist GeoParquet for header and rng_info; Parquet for radial
+   metrics (two partitions by ``pos_bragg``) and save STAC JSON structure.
+
+Usage (AWS Glue job parameters)
+-------------------------------
+- ``JOB_NAME``: Glue job name.
+- ``INPUT_PREFIX``: S3 prefix to LLUV files (e.g., ``s3://bucket/.../Radial_Metrics/*``).
+- ``BUCKET_NAME``: S3 bucket for output Parquet/GeoParquet and STAC.
+- ``MAX_RANGE``: Optional maximum ``RNGE`` filter (float).
+- ``BEAR_VALUES``: Optional comma-separated bearing intervals (e.g., ``"min-max,min2-max2"``). Default: ``"0-360"``.
+- ``PARQUET_PREFIX``: Prefix under the bucket for outputs. Default: ``parquet``.
+- ``COLUMNS``: Optional comma-separated list of radial metrics columns to retain.
+  Defaults to ``LOND,LATD,SPRC,SPDC,Pwr,pos_bragg,RNGE,BEAR``. ``LOND`` and
+  ``LATD`` are always used to compute geometry; ``pos_bragg`` is always kept for
+  partitioning.
+- ``SITE_LONGITUDE`` / ``SITE_LATITUDE``: Station coordinates to embed in header
+  geometry and item properties (``hf_site:location``).
+- ``COLLECTION``: Optional explicit STAC collection ID. If omitted, it is
+  derived from station code and temporal range.
+- ``--STAC_ITEM_PROPERTIES_JSON``: Optional local/S3 JSON with extra item
+  properties (non-conflicting keys only).
+- ``--STAC_COLLECTION_PROPERTIES_JSON``: Optional local/S3 JSON with extra
+  collection properties (non-conflicting keys only).
+
+Notes
+-----
+- Timestamps written to partition directories percent-encode ``:`` as ``%3A``
+  to keep paths POSIX/S3-friendly and deterministic.
+- Geometries are stored as WKB (binary) to comply with GeoParquet 1.1.0.
+- We remove and re-apply self links on STAC nodes to ensure a portable,
+  self-contained, relative-URL layout compatible with static hosting.
+"""
 import sys
 from awsglue.utils import getResolvedOptions
 from awsglue.context import GlueContext
@@ -508,7 +529,9 @@ if desired_columns is not None:
 # Build GeoParquet metadata dictionary.  The GeoParquet 1.1.0 specification
 # requires that we embed coordinate reference system (CRS) and geometry details
 # in the Parquet file's schema metadata under a ``geo`` key.  ``CRS84`` is the
-# formal JSON representation of the WGS84 geographic coordinate system.
+# formal JSON representation of the WGS84 geographic coordinate system.  Note
+# that WKB stores only coordinates; CRS and geometry types are conveyed via
+# this sidecar metadata, not inside the binary payload itself.
 CRS84 = {
     "$schema": "https://proj.org/schemas/v0.5/projjson.schema.json",
     "type": "GeographicCRS",
@@ -677,6 +700,8 @@ pattern_map = {
 # distinct ``(site, timestamp)`` pair becomes its own STAC Item.  Items are stored
 # directly under the provided prefix to simplify catalog layout.
 stac_dir = f"s3://{BUCKET_NAME}/{PARQUET_PREFIX}/{collection_id}/items"
+# Use a PySTAC I/O backend backed by pyarrow for S3 reads/writes so that STAC
+# JSON can be written directly to S3 paths (PySTAC defaults to local FS I/O).
 s3_io = PyarrowS3IO()
 
 # Collect the list of unique site/timestamp combinations to iterate over.  We
@@ -740,6 +765,7 @@ for idx, rec in enumerate(records):
             title=f"rng_info_{item_id}",
         )
     )
+    # Use "./" relative hrefs for navigation to remain self-contained
     if prev_item_id:
         item_copy.add_link(
             pystac.Link(
@@ -838,6 +864,7 @@ for idx, rec in enumerate(records):
             title=f"radial_metrics_{item_id}",
         )
     )
+    # Use "./" relative hrefs for navigation between header items
     if prev_item_id:
         header_item.add_link(
             pystac.Link(
@@ -918,6 +945,7 @@ for idx, rec in enumerate(records):
             title=f"radial_metrics_{item_id}",
         )
     )
+    # Use "./" relative hrefs for navigation between rng_info items
     if prev_item_id:
         rng_item.add_link(
             pystac.Link(
@@ -1092,7 +1120,9 @@ timestamp_iso = site_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
 item_id = f"{site_code}_{timestamp_iso}".replace(" ", "T")
 
 # ----------------------- RNG INFO PARQUET WRITE -----------------------
-# Format timestamp for partition naming and encode colons
+# Format timestamp for partition naming and percent-encode colons (":" -> "%3A")
+# because colons can be awkward in POSIX paths and some tooling. Encoding keeps
+# partition directories deterministic and portable across environments.
 rng_out_df = rng_df.withColumn(
     "timestamp",
     F.regexp_replace(
@@ -1146,7 +1176,8 @@ write_dataset_with_retry(
 )
 
 # ----------------------- HEADER PARQUET WRITE -----------------------
-# Select final columns and format timestamp for partitioning
+# Select final columns and format timestamp for partitioning. We apply the same
+# percent-encoding of ":" to ensure consistent partition directory names.
 header_out_df = header_df.select(
     "rowid", "timestamp", "metakey", "metavalue", "geometry"
 ).withColumn(
