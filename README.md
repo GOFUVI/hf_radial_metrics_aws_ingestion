@@ -12,7 +12,7 @@ This repository provides tools to **ingest HF-Radar radial metrics into an analy
 
 -   **STAC Catalog:** For each radar station's data, the pipeline creates STAC Collection and Item JSONs that describe the ingested data according to the HF-EOLUS STAC specification[\[2\]]. Each STAC Item corresponds to one time-stamped measurement interval (e.g. one 30-minute file) and links to the Parquet assets: two assets for radial metrics (separate files for the positive and negative Bragg frequency peaks) and one asset each for the header and range summary[\[2\]]. The Items are grouped by station into STAC Collections (and further into station catalogs), enabling standard tools to discover and access the data by station, time, and metadata filters[\[2\]].
 
-By using open standards (**GeoParquet** for data and **STAC** for metadata), this toolkit ensures that HF-Radar metrics can be efficiently stored, queried, and integrated with other geospatial datasets. Researchers can leverage the Parquet files directly in cloud analytics platforms or via Athena, and use STAC-compatible libraries or viewers to search and retrieve radar data of interest[\[1\]][][\[2\]]. All heavy data transformation runs in the cloud; the only local requirements are some command-line tools and AWS credentials.
+By using open standards (**GeoParquet** for data and **STAC** for metadata), this toolkit ensures that HF-Radar metrics can be efficiently stored, queried, and integrated with other geospatial datasets. Researchers can leverage the Parquet files directly in cloud analytics platforms or via Athena, and use STAC-compatible libraries or viewers to search and retrieve radar data of interest[\[1\]][\[2\]]. All heavy data transformation runs in the cloud; the only local requirements are some command-line tools and AWS credentials.
 
 > **Warning:** Running these scripts in AWS launches Glue jobs, stores data in S3, and executes Athena queries. These services are billed separately and large-scale jobs can be expensive. Review AWS pricing and set budgets or cost alerts before running the pipeline.
 
@@ -26,11 +26,11 @@ By using open standards (**GeoParquet** for data and **STAC** for metadata), thi
 
 -   `rng_info` -- range-wise summary metrics (aggregate echo counts and noise floors per range bin) for each timestamp.
 
-Each Parquet dataset is stored under a separate prefix on S3 (e.g. `.../radial_metrics/`, `.../header/`, `.../rng_info/`). The Parquet schema and file organization are further detailed in the [HF-EOLUS GeoParquet specification document][][\[1\]].
+Each Parquet dataset is stored under a separate prefix on S3 (e.g. `.../radial_metrics/`, `.../header/`, `.../rng_info/`). The Parquet schema and file organization are further detailed in the [HF-EOLUS GeoParquet specification document].
 
 **STAC Catalog:** The ingestion follows the [HF-EOLUS STAC specification] to create a static STAC catalog for the ingested data. In brief, each radar **station** is represented as a STAC **Catalog** (a folder in the catalog hierarchy)[\[2\]]. Within each station catalog, one or more STAC **Collections** group Items by data batches or date ranges (e.g., a collection for a specific operational period of the radar)[\[2\]]. Each ingest run typically produces a new Collection (if data is ingested in temporal chunks) identified by station and date range or dataset version.
 
-For each time step (LLUV file timestamp), **three STAC Items** are created under the Collection[\[2\]][]:
+For each time step (LLUV file timestamp), **three STAC Items** are created under the Collection[\[2\]]:
 
 -   A **Radial Metrics Item** (primary item) -- representing the main echo data for that timestamp. This Item's metadata (`properties`) includes the timestamp (`datetime`), the station ID, and other relevant attributes (e.g., applied filters). It has two Parquet file assets: one for the positive Bragg peak echoes and one for the negative peak echoes[\[2\]]. The item's `geometry` and `bbox` generally cover the radar coverage area for that time (e.g., a circle sector).
 
@@ -40,9 +40,9 @@ For each time step (LLUV file timestamp), **three STAC Items** are created under
 
 All three Items share the same timestamp and are cross-referenced, so a user finding a Radial Metrics Item can easily discover the corresponding header and range info data[\[2\]]. Each Collection and Item also includes the **STAC Table Extension**, which documents the schema of the Parquet data (columns, descriptions, units) in the metadata[\[2\]]. This allows users to see, for example, that `BEAR` is an angle in degrees or `Pwr` is a power in dB, without opening the files.
 
-Once data ingestion for a station is complete (or after multiple collections have been generated), you can aggregate them into a top-level **station catalog**. The provided script `create_station_catalog.sh` will scan a station's S3 directory for all Collection JSONs and produce a `catalog.json` that indexes those collections, ensuring all links are relative for easy static hosting[\[16\]]. At the very top, a root catalog can link all station catalogs if needed (not produced automatically by this repo, but following the same structure). The result is a fully browseable STAC catalog that can be opened with any STAC viewer or library -- scientists can programmatically search by time/area or manually navigate through station -\> collection -\> items to find data of interest[\[2\]].
+Once data ingestion for a station is complete (or after multiple collections have been generated), you can aggregate them into a top-level **station catalog**. The provided script `create_station_catalog.sh` will scan a station's S3 directory for all Collection JSONs and produce a `catalog.json` that indexes those collections, ensuring all links are relative for easy static hosting[\[4\]]. You can also generate a root catalog that links all station catalogs with the `create_stations_catalog.sh` script. The result is a fully browseable STAC catalog that can be opened with any STAC viewer or library -- scientists can programmatically search by time/area or manually navigate through station -> collection -> items to find data of interest[\[2\]].
 
-**Note:** For complete details on the data schema and STAC design (including field definitions, coordinate reference info, and catalog organization), please refer to the **HF-EOLUS GeoParquet & STAC specification repository**[\[11\]][][\[2\]]. The summary above provides the essentials needed to use the ingestion tools.
+**Note:** For complete details on the data schema and STAC design (including field definitions, coordinate reference info, and catalog organization), please refer to the HF-EOLUS GeoParquet & STAC specification repository[\[1\]][\[2\]]. The summary above provides the essentials needed to use the ingestion tools.
 
 ## Requirements
 
@@ -56,7 +56,7 @@ This toolkit is intended for use on **Linux** environments (tested on Linux shel
 
 -   **Bash & Unix tools:** The ingestion scripts are Bash shell scripts. Ensure you have **Bash (version 4+)** available. They also rely on GNU `getopt` for parsing long options and on `jq` (a JSON parsing tool) to handle AWS CLI outputs. Install `jq` via your package manager (e.g., `sudo apt-get install jq` on Debian/Ubuntu).
 
--   **Docker (optional):** Required **only** if you plan to run the `create_station_catalog.sh` or `create_stations_catalog.sh` scripts to build station or root catalogs. These scripts use Docker to run the PySTAC-based assembly in an isolated environment[\[19\]][][\[20\]]. Ensure Docker is installed and running if using this feature.
+-   **Docker (optional):** Required **only** if you plan to run the `create_station_catalog.sh` or `create_stations_catalog.sh` scripts to build station or root catalogs. These scripts use Docker to run the PySTAC-based assembly in an isolated environment. Ensure Docker is installed and running if using this feature.
 
 In summary, to use these tools you need a Linux shell with AWS CLI and jq, plus an AWS account with appropriate privileges. Docker is required only for station catalog creation, and you do **not** need to set up a local Python environment, Spark cluster, or any database server -- AWS Glue and Athena services perform the heavy lifting in the cloud.
 
@@ -81,15 +81,13 @@ There is no separate build or compile step. Once the above steps are done, you a
 
 ## Usage Summary
 
-The repository provides several command-line interface (CLI) scripts (located in `scripts/`) to perform the end-to-end ingestion and cataloging tasks. Below is a summary of the main scripts and their purpose:
+The repository provides several command-line interface (CLI) scripts (located in `scripts/`) to perform the end-to-end ingestion and cataloging tasks. Main scripts:
 
-  Script                                                               Description
-  -------------------------------------------------------------------- ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-  `ingest_hf.sh`                                                       Primary script to ingest HF-Radar LLUV files into GeoParquet on S3. It launches an AWS Glue Spark job that parses raw LLUV data from an S3 input path and writes out Parquet files (with WKB geometry). The script prints an example command for `ingest_hf_db.sh` so you can register Athena tables separately. Supports filtering options (range and bearing) and can be run incrementally.
-  `ingest_hf_db.sh`                                                    Script to (re)register Parquet datasets into an Athena database without re-running the Glue conversion. Use this after `ingest_hf.sh` has produced Parquet files and you need to create or refresh the Athena tables (e.g., to change database names)[\[3\]]. It creates an Athena database (if not exist) and defines the same three tables pointing to existing Parquet data.
-  `create_station_catalog.sh`                                          STAC station catalog builder. Scans a station's S3 folder for all STAC Collections (JSON files) and assembles them into a single STAC Catalog (with a `catalog.json`) for that station[\[4\]]. It uses a Dockerized process to ensure PySTAC and validation are handled. After running, the station's `catalog.json` will be uploaded to the S3 prefix, completing the static catalog structure (station catalog linking all collections)[\[4\]].
-  `create_stations_catalog.sh`                                         Root catalog builder across multiple stations. Scans one-level subdirectories of an S3 prefix for existing station `catalog.json` files and assembles a top-level STAC `catalog.json` that links each station catalog. Requires Docker and an AWS profile; typical usage: `scripts/create_stations_catalog.sh --stations-prefix s3://bucket/path/stations/`.
-  **Auxiliary Python scripts**                                         The `scripts/` folder also contains helper Python modules: `lluv_parser.py` (parsing logic for LLUV files, used by Glue), and `parse_lluv_to_parquet_radial_metrics.py` (the AWS Glue ETL script that orchestrates reading LLUV, filtering, geometry creation, writing Parquet, and generating STAC Items). These are invoked internally by the above shell scripts and generally not run directly by the user.
+- `ingest_hf.sh`: Ingests HF-Radar LLUV files into GeoParquet on S3 via AWS Glue. Parses LLUV from an S3 input path, writes Parquet with WKB geometry, and prints a sample `ingest_hf_db.sh` command for registering Athena tables. Supports filtering (range/bearing) and incremental runs.
+- `ingest_hf_db.sh`: (Re)registers Parquet datasets into an Athena database without re-running the Glue conversion[\[3\]]. Creates the database if needed and defines the three external tables pointing to existing Parquet data.
+- `create_station_catalog.sh`: Builds a STAC station catalog by scanning a station’s S3 folder for Collections and assembling a `catalog.json` with relative links[\[4\]].
+- `create_stations_catalog.sh`: Builds a root STAC catalog that links multiple station catalogs under a common prefix. Typical usage: `scripts/create_stations_catalog.sh --stations-prefix s3://bucket/path/stations/`.
+- Auxiliary Python: `lluv_parser.py` (LLUV parsing used by Glue) and `parse_lluv_to_parquet_radial_metrics.py` (Glue ETL to read/filter LLUV, create geometry, write Parquet, and generate STAC Items)[\[6\]]. These run inside Glue or Docker, not directly by users.
 
 For detailed options of each script, run them with the `--help` flag (e.g. `scripts/ingest_hf.sh --help`). Below, we illustrate common usage patterns with examples.
 
@@ -113,7 +111,15 @@ Suppose you have a collection of LLUV files for station **XYZ** stored in an S3 
       --bear-values 0-360 \
       --max-range 200.0
 
-In this command: - `--input-prefix` points to the **S3 location of the LLUV files** for station XYZ (the `*` is used to ingest all files under that path)[\[5\]]. - `--bucket-name` and `--parquet-prefix` define where the output Parquet files and STAC metadata will be stored. In this example, outputs will go under `s3://mybucket/processed/XYZ/` (with subfolders `radial_metrics/`, `header/`, etc.). - `--database` is the name of the AWS Athena/Glue database to embed in the example command printed at the end of the run. Here we use `hf_radar_db` (you can choose any name). The AWS region is taken from the AWS CLI profile you use. - `--site-longitude` and `--site-latitude` supply the radar site's coordinates, used to embed the station location in the data and in STAC metadata[\[5\]]. - `--bear-values` and `--max-range` set optional data filters. In this case, we ingest all bearings (0-360°) and limit echoes to within 200 km range[\[5\]]. You could specify smaller angular sectors or ranges to filter out irrelevant data (e.g., focus on a particular beam or cut off very distant, low-power echoes). - Other flags default to safe values: e.g., `--profile default` is assumed for AWS CLI profile (use `--profile` if you have a named profile), and logging will go to the current directory. You can also control whether to refresh the IAM role or enable CloudWatch logs via flags (see `--refresh-role` and `--enable-cloudwatch-logs` in `--help`).
+In this command:
+
+- `--input-prefix`: S3 location of the LLUV files for station XYZ (the `*` ingests all files under that path)[\[5\]].
+- `--bucket-name` and `--parquet-prefix`: Where output Parquet files and STAC metadata will be stored (e.g., `s3://mybucket/processed/XYZ/` with `radial_metrics/`, `header/`, etc.).
+- `--database`: AWS Athena/Glue database name embedded in the sample command printed at the end (e.g., `hf_radar_db`).
+- Region: taken from the AWS CLI profile you use.
+- `--site-longitude` and `--site-latitude`: Radar site coordinates to embed the station location in data and STAC metadata.
+- `--bear-values` and `--max-range`: Optional filters; e.g., all bearings (0–360°) and limit echoes to within 200 km range.
+- Other flags: defaults are safe; `--profile` selects AWS CLI profile; logging goes to the current directory; optional flags can refresh IAM role or enable CloudWatch logs (see `--help`).
 
 **What happens next:** The script will package and upload the parsing code to AWS Glue, set up an AWS Glue job (and an IAM role if needed), and trigger the Glue job. Glue will read the LLUV files from the `--input-prefix`, parse them into three Spark dataframes (header, radial, rng), apply the filters (`max-range`, `bear-values`)[\[6\]], compute the WKB geometries, and write out the Parquet files to the specified S3 `--parquet-prefix` (organized in subfolders). After completion, the script prints an example `ingest_hf_db.sh` command. Run that command to create or update the Athena tables and load partitions. If any step fails, the script will log errors to a log file (`ingest_hf.sh.log`) for debugging.
 
