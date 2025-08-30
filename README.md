@@ -120,6 +120,7 @@ In this command:
 - `--site-longitude` and `--site-latitude`: Radar site coordinates to embed the station location in data and STAC metadata.
 - `--bear-values` and `--max-range`: Optional filters; e.g., all bearings (0–360°) and limit echoes to within 200 km range.
 - Other flags: defaults are safe; `--profile` selects AWS CLI profile; logging goes to the current directory; optional flags can refresh IAM role or enable CloudWatch logs (see `--help`).
+- To avoid reprocessing already ingested data, pass `--overwrite false`. The script will then process only new or incomplete files.
 
 **What happens next:** The script will package and upload the parsing code to AWS Glue, set up an AWS Glue job (and an IAM role if needed), and trigger the Glue job. Glue will read the LLUV files from the `--input-prefix`, parse them into three Spark dataframes (header, radial, rng), apply the filters (`max-range`, `bear-values`)[\[6\]], compute the WKB geometries, and write out the Parquet files to the specified S3 `--parquet-prefix` (organized in subfolders). After completion, the script prints an example `ingest_hf_db.sh` command. Run that command to create or update the Athena tables and load partitions. If any step fails, the script will log errors to a log file (`ingest_hf.sh.log`) for debugging.
 

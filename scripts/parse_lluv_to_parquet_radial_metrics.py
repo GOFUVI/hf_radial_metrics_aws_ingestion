@@ -82,6 +82,25 @@ from pystac.extensions.table import TableExtension, Column, Table
 from lluv_parser import parse_lluv_file
 from parquet_stac_utils import PyarrowS3IO, write_dataset_with_retry
 
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _pa_exists(fs, path):
+    """Return True if the given S3 key (bucket/key) exists using PyArrow FS.
+
+    PyArrow's S3FileSystem does not implement an ``exists`` method. The
+    supported way is ``get_file_info`` and checking the returned FileType.
+    ``path`` must be of the form ``bucket/key`` (no ``s3://``).
+    """
+    try:
+        info = fs.get_file_info(path)
+        # ``get_file_info`` may return a single FileInfo or a list
+        if isinstance(info, list):
+            return any(i.type != pafs.FileType.NotFound for i in info)
+        return info.type != pafs.FileType.NotFound
+    except Exception:
+        return False
+
 args = getResolvedOptions(
     sys.argv,
     [
@@ -94,6 +113,7 @@ args = getResolvedOptions(
         "COLUMNS",
         "SITE_LONGITUDE",
         "SITE_LATITUDE",
+        "OVERWRITE",
     ],
 )
 # ``getResolvedOptions`` is provided by AWS Glue and reads job parameters passed
@@ -106,6 +126,7 @@ args = getResolvedOptions(
 INPUT_PREFIX = args["INPUT_PREFIX"]
 BUCKET_NAME = args["BUCKET_NAME"]
 MAX_RANGE = float(args.get("MAX_RANGE")) if args.get("MAX_RANGE") else None
+OVERWRITE = args.get("OVERWRITE", "true").lower() == "true"
 
 # ``BEAR_VALUES`` defines angular filters for the BEAR column.  If the caller
 # does not specify a value we default to the full circle (0–360 degrees).
@@ -300,12 +321,8 @@ header_df = header_df.filter(
     F.col("metavalue").isNotNull() & (F.length(F.trim(F.col("metavalue"))) > 0)
 )
 
-# Compute how many header rows correspond to each timestamp.  This information
-# is later embedded in STAC metadata via the Table Extension.
-header_row_count_map = {
-    row["timestamp"]: row["count"]
-    for row in header_df.groupBy("timestamp").count().collect()
-}
+# Determine site code early for collection naming and completeness checks.
+site_code = header_df.select("site").first()["site"]
 
 # Determine the STAC collection identifier.  If the caller did not provide one,
 # build it from the earliest and latest timestamps combined with the station
@@ -319,8 +336,46 @@ else:
     ).collect()[0]
     start_iso = range_row["start"].strftime("%Y-%m-%dT%H:%M:%S")
     end_iso = range_row["end"].strftime("%Y-%m-%dT%H:%M:%S")
-    site_code = header_df.select("site").first()["site"]
     collection_id = f"{site_code}_{start_iso}_{end_iso}".replace(" ", "T")
+
+"""
+Optionally compute timestamps to skip when overwrite is disabled. We only filter
+``header_df`` here because ``radial_df``/``rng_df`` are created later; they will
+be filtered after creation using the same ``skip_ts`` list.
+"""
+skip_ts = []
+if not OVERWRITE:
+    s3_fs = pafs.S3FileSystem()
+    ts_rows = header_df.select(
+        F.date_format("timestamp", "yyyy-MM-dd HH:mm:ss").alias("ts_iso")
+    ).distinct().collect()
+    base_prefix = f"{BUCKET_NAME}/{PARQUET_PREFIX}"
+    for row in ts_rows:
+        ts_iso = row["ts_iso"]
+        ts_enc = ts_iso.replace(":", "%3A")
+        item_id = f"{site_code}_{ts_iso}".replace(" ", "T")
+        required = [
+            f"{base_prefix}/radial_metrics/pos_bragg=0/timestamp={ts_enc}/{item_id}_0.parquet",
+            f"{base_prefix}/radial_metrics/pos_bragg=1/timestamp={ts_enc}/{item_id}_0.parquet",
+            f"{base_prefix}/header/timestamp={ts_enc}/{item_id}_0.parquet",
+            f"{base_prefix}/rng_info/timestamp={ts_enc}/{item_id}_0.parquet",
+            f"{base_prefix}/{collection_id}/items/radial_metrics/radial_metrics_{item_id}.json",
+            f"{base_prefix}/{collection_id}/items/header/header_{item_id}.json",
+            f"{base_prefix}/{collection_id}/items/rng_info/rng_info_{item_id}.json",
+        ]
+        if all(_pa_exists(s3_fs, p) for p in required):
+            skip_ts.append(ts_iso)
+    if skip_ts:
+        header_df = header_df.filter(
+            ~F.date_format("timestamp", "yyyy-MM-dd HH:mm:ss").isin(skip_ts)
+        )
+
+# Compute how many header rows correspond to each timestamp.  This information
+# is later embedded in STAC metadata via the Table Extension.
+header_row_count_map = {
+    row["timestamp"]: row["count"]
+    for row in header_df.groupBy("timestamp").count().collect()
+}
 
 # Load optional STAC collection properties JSON file if provided.  This mirrors
 # the logic used for item properties earlier, supporting both local paths and S3
@@ -347,6 +402,15 @@ else:
 # Create DataFrames for the radial metrics and range info tables.
 radial_df = spark.createDataFrame(radial_rdd)
 rng_df = spark.createDataFrame(rng_rdd)
+
+# Apply skip filters to radial and rng after creation
+if not OVERWRITE and skip_ts:
+    radial_df = radial_df.filter(
+        ~F.date_format("timestamp", "yyyy-MM-dd HH:mm:ss").isin(skip_ts)
+    )
+    rng_df = rng_df.filter(
+        ~F.date_format("timestamp", "yyyy-MM-dd HH:mm:ss").isin(skip_ts)
+    )
 
 # Convert timestamp columns from strings to Spark timestamps.  For the range
 # information DataFrame we also drop the redundant ``site`` column since the

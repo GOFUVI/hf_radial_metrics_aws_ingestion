@@ -17,6 +17,7 @@
 #     [--profile PROFILE] \
 #     [--parquet-prefix PARQUET_PREFIX] \
 #     [--enable-cloudwatch-logs BOOL] \
+#     [--overwrite BOOL] \
 #     [--refresh-role BOOL] \
 #     [--help]
 #
@@ -33,6 +34,8 @@
 #   --stac-item-properties-json JSON_FILE           Path to JSON file with additional STAC item properties; fields that duplicate generated ones will be ignored.
 #   --stac-collection-properties-json JSON_FILE     Path to JSON file with additional STAC collection properties; fields that duplicate generated ones will be ignored.
 #   --enable-cloudwatch-logs BOOL     Enable CloudWatch logging (true/false, default: false).
+#   --overwrite BOOL                  Overwrite existing outputs (true/false, default: true). When false, only
+#                                     new or incomplete files are processed.
 #   --refresh-role BOOL               Refresh Glue service role (true/false, default: false).
 #   --site-longitude LONGITUDE        Longitude of the station for header geometry (required).
 #   --site-latitude LATITUDE          Latitude of the station for header geometry (required).
@@ -52,7 +55,7 @@
 
 usage() {
     cat <<EOF
-    Usage: $0 --input-prefix INPUT_PREFIX --max-range MAX_RANGE --bear-values BEAR_VALUES [--columns COLUMNS] [--profile PROFILE] --bucket-name BUCKET_NAME [--parquet-prefix PARQUET_PREFIX] [--collection COLLECTION_ID] [--stac-item-properties-json JSON_FILE] [--enable-cloudwatch-logs BOOL] [--refresh-role BOOL] [--log-dir LOG_DIR] [--help]
+    Usage: $0 --input-prefix INPUT_PREFIX --max-range MAX_RANGE --bear-values BEAR_VALUES [--columns COLUMNS] [--profile PROFILE] --bucket-name BUCKET_NAME [--parquet-prefix PARQUET_PREFIX] [--collection COLLECTION_ID] [--stac-item-properties-json JSON_FILE] [--enable-cloudwatch-logs BOOL] [--overwrite BOOL] [--refresh-role BOOL] [--log-dir LOG_DIR] [--help]
 Options:
   --input-prefix INPUT_PREFIX       S3 prefix for input LLUV files.
   --max-range MAX_RANGE             Filter records with RNGE <= MAX_RANGE.
@@ -66,6 +69,7 @@ Options:
   --stac-item-properties-json JSON_FILE      Path to JSON file with additional STAC item properties; fields that duplicate generated ones will be ignored.
   --stac-collection-properties-json JSON_FILE  Path to JSON file with additional STAC collection properties; fields that duplicate generated ones will be ignored.
   --enable-cloudwatch-logs BOOL     Enable CloudWatch logging (true/false, default: false).
+  --overwrite BOOL                  Overwrite existing outputs (true/false, default: true). When false, only new or incomplete files are processed.
   --refresh-role BOOL               Refresh Glue service role (true/false, default: false).
   --site-longitude LONGITUDE        Longitude of the station for header geometry (required).
   --site-latitude LATITUDE          Latitude of the station for header geometry (required).
@@ -130,10 +134,11 @@ BEAR_VALUES=""
 # Behavior flags
 ENABLE_CLOUDWATCH_LOGS="false"
 REFRESH_ROLE="false"
+OVERWRITE="true"
 
 # Parse command-line options
 SHORTOPTS=
-LONGOPTS=input-prefix:,max-range:,bear-values:,columns:,collection:,stac-item-properties-json:,stac-collection-properties-json:,profile:,bucket-name:,parquet-prefix:,enable-cloudwatch-logs:,refresh-role:,site-longitude:,site-latitude:,log-dir:,help
+LONGOPTS=input-prefix:,max-range:,bear-values:,columns:,collection:,stac-item-properties-json:,stac-collection-properties-json:,profile:,bucket-name:,parquet-prefix:,enable-cloudwatch-logs:,overwrite:,refresh-role:,site-longitude:,site-latitude:,log-dir:,help
 
 PARSED_OPTS=$(getopt --options="$SHORTOPTS" --longoptions="$LONGOPTS" --name "$0" -- "$@")
 if [ $? -ne 0 ]; then
@@ -165,6 +170,8 @@ while true; do
             PARQUET_PREFIX="$2"; shift 2;;
         --enable-cloudwatch-logs)
             ENABLE_CLOUDWATCH_LOGS="$2"; shift 2;;
+        --overwrite)
+            OVERWRITE="$2"; shift 2;;
         --refresh-role)
             REFRESH_ROLE="$2"; shift 2;;
         --site-longitude)
@@ -363,7 +370,7 @@ else
 fi
 # Create Glue job with updated script location and default arguments
 # Build the default-arguments JSON, including --COLLECTION only if provided
-DEFAULT_ARGS="{\"--JOB_NAME\":\"$GLUE_JOB_NAME\",\"--INPUT_PREFIX\":\"$INPUT_PREFIX\",\"--BUCKET_NAME\":\"$BUCKET_NAME\",\"--PARQUET_PREFIX\":\"$PARQUET_PREFIX\",\"--MAX_RANGE\":\"$MAX_RANGE\",\"--BEAR_VALUES\":\"$BEAR_VALUES\",\"--COLUMNS\":\"$COLUMNS\",\"--SITE_LONGITUDE\":\"$SITE_LONGITUDE\",\"--SITE_LATITUDE\":\"$SITE_LATITUDE\",\"--extra-py-files\":\"s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/lluv_parser.py,s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/parquet_stac_utils.py\""
+DEFAULT_ARGS="{\"--JOB_NAME\":\"$GLUE_JOB_NAME\",\"--INPUT_PREFIX\":\"$INPUT_PREFIX\",\"--BUCKET_NAME\":\"$BUCKET_NAME\",\"--PARQUET_PREFIX\":\"$PARQUET_PREFIX\",\"--MAX_RANGE\":\"$MAX_RANGE\",\"--BEAR_VALUES\":\"$BEAR_VALUES\",\"--COLUMNS\":\"$COLUMNS\",\"--SITE_LONGITUDE\":\"$SITE_LONGITUDE\",\"--SITE_LATITUDE\":\"$SITE_LATITUDE\",\"--OVERWRITE\":\"$OVERWRITE\",\"--extra-py-files\":\"s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/lluv_parser.py,s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/parquet_stac_utils.py\""
 if [ -n "$COLLECTION" ]; then
     DEFAULT_ARGS+=",\"--COLLECTION\":\"$COLLECTION\""
 fi
