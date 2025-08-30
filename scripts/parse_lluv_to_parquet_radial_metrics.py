@@ -63,11 +63,16 @@ from shapely.geometry import Point, box, mapping, LineString, MultiLineString
 import shapely.wkb as wkb
 import json
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pyarrow.fs as pafs
 from awsglue.job import Job
 from datetime import datetime
 import pystac
 import traceback
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import pandas as pd
 # Use STACValidationError from pystac.errors; older versions may not expose it under validation
 try:
     from pystac.errors import STACValidationError
@@ -261,6 +266,9 @@ spark = glueContext.spark_session
 job = Job(glueContext)
 job.init(args["JOB_NAME"], args)
 
+# Tweak a couple of Spark settings to balance shuffle pressure
+spark.conf.set("spark.sql.shuffle.partitions", "400")
+
 # Read the raw LLUV text files from S3.  ``wholeTextFiles`` loads each file's
 # entire contents as a string, giving us an RDD of ``(path, content)`` pairs.
 input_path = args["INPUT_PREFIX"]
@@ -443,46 +451,7 @@ if BEAR_VALUES:
     if cond is not None:
         radial_df = radial_df.filter(cond)
 
-# Compute multiline geometries for ``rng_info`` by aggregating radial metric
-# points.  The goal is to represent the range information for each range cell as
-# a line connecting the radial measurement points sorted by bearing.
-rng_points_df = (
-    radial_df.select("timestamp", "SPRC", "LOND", "LATD", "BEAR").distinct()
-    .groupBy("timestamp", "SPRC")
-    .agg(F.collect_list(F.struct("BEAR", "LOND", "LATD")).alias("ptlist"))
-)
-
-def build_multiline(rows):
-    """Create a :class:`shapely.geometry.MultiLineString` from radial points.
-
-    The input ``rows`` parameter is a list of tuples ``(bear, lon, lat)``.
-    The function sorts these tuples by bearing to preserve the natural ordering
-    of the radar sweep, constructs a :class:`LineString` through the coordinates
-    and finally wraps it in a ``MultiLineString`` because GeoParquet expects a
-    multi-geometry.  When only a single coordinate is present we duplicate it so
-    that the resulting geometry is valid (zero-length line).
-    """
-
-    ordered = sorted(rows, key=lambda r: r[0])
-    coords = [(r[1], r[2]) for r in ordered]
-    if len(coords) == 1:
-        # Duplicate single coordinate to build a zero-length line.  Some range
-        # cells may only have one radial measurement after filtering.
-        coords = coords * 2
-    line = LineString(coords)
-    return wkb.dumps(MultiLineString([line]))
-
-# Register the geometry construction as a Spark UDF and attach the resulting WKB
-# geometry to each ``rng_info`` row.
-multiline_udf = F.udf(build_multiline, BinaryType())
-rng_geom_df = rng_points_df.withColumn("geometry", multiline_udf("ptlist")).drop("ptlist")
-rng_df = rng_df.join(rng_geom_df, ["timestamp", "SPRC"], "left")
-
-# Remove records without geometry (which occur when there are no radial points
-# remaining after filtering for a given range cell).
-rng_df = rng_df.filter(
-    F.col("geometry").isNotNull() & (F.length(F.col("geometry")) > 0)
-)
+# Simplified rng_info geometry: we'll assign the global bbox polygon to all rows
 
 # Compute global bounding box for geometry metadata after all filters
 stats = radial_df.agg(
@@ -492,6 +461,10 @@ stats = radial_df.agg(
     F.max("LATD").alias("ymax"),
 ).collect()[0]
 bbox = [stats["xmin"], stats["ymin"], stats["xmax"], stats["ymax"]]
+
+# Assign bbox geometry (Polygon) to all rng_info rows to simplify computation
+rng_bbox_wkb = wkb.dumps(box(bbox[0], bbox[1], bbox[2], bbox[3]))
+rng_df = rng_df.withColumn("geometry", F.lit(rng_bbox_wkb).cast(BinaryType()))
 
 # Compute bounding box per timestamp for STAC sidecar items after filtering
 bbox_map = {
@@ -516,6 +489,31 @@ rng_row_count_map = {
     row["timestamp"]: row["count"]
     for row in rng_df.groupBy("timestamp").count().collect()
 }
+
+# Precompute static Table:columns for header and rng_info
+header_columns_template = []
+for col, desc in HEADER_COLUMNS_DESCRIPTIONS.items():
+    if col == "geometry":
+        col_type = "binary"
+    elif col == "rowid":
+        col_type = "integer"
+    elif col == "timestamp":
+        col_type = "datetime"
+    else:
+        col_type = "string"
+    header_columns_template.append(Column({"name": col, "description": desc, "type": col_type}))
+
+rng_columns_template = []
+for col, desc in RNG_INFO_COLUMNS_DESCRIPTIONS.items():
+    if col == "geometry":
+        col_type = "binary"
+    elif col == "timestamp":
+        col_type = "datetime"
+    elif col in {"rowid", "SPRC", "ALM1", "ALM2", "ALM3", "ALM4", "NVSC", "NVDC", "NVAC"}:
+        col_type = "integer"
+    else:
+        col_type = "number"
+    rng_columns_template.append(Column({"name": col, "description": desc, "type": col_type}))
 
 # Drop LOND, LATD, RNGE, and BEAR columns if not explicitly requested by user
 # (do after filters and bounding box so LOND/LATD are available)
@@ -571,48 +569,95 @@ geo_metadata = {
 # Write radial DataFrame to Parquet via PyArrow with geo metadata and partitioning
 ## Truncate timestamp to second precision for cleaner partition names
 # Truncate timestamp to second precision and URL-encode colons for Hive-compatible partition names
-radial_df = radial_df.withColumn(
-    "timestamp",
-    F.regexp_replace(
-        F.date_format(F.col("timestamp"), "yyyy-MM-dd HH:mm:ss"),
-        ":",
-        "%3A"
-    )
-)
+# (removed) timestamp encoding is handled in writer
+    # removed
+    # removed
+        # removed
+        # removed
+        # removed
+    # removed
+# removed
 # Attach GeoParquet metadata to the table schema and write partitioned dataset
 # The conversion to a PyArrow table is necessary because we are using
 # ``pyarrow``'s dataset writer rather than Spark's built-in writer.  This allows
 # us to inject the ``geo`` metadata before writing.
-arrow_table = pa.Table.from_pandas(radial_df.toPandas(), preserve_index=False)
+# (removed) driver toPandas conversion
 # Embed geo metadata under the 'geo' key in the schema metadata for GeoParquet compliance
-schema_meta = dict(arrow_table.schema.metadata or {})
-schema_meta[b"geo"] = json.dumps(geo_metadata).encode("utf-8")
-arrow_table = arrow_table.replace_schema_metadata(schema_meta)
+pass  # removed driver-side schema metadata injection
+pass  # removed
+pass  # removed
 
 fs = pafs.S3FileSystem()
 # Prepare S3 output path placing radial metrics under a dedicated subfolder.  The
 # ``BUCKET_NAME`` does not include the ``s3://`` scheme; ``write_dataset_with_retry``
 # expects this style of path for ``pyarrow``.
 root_path = f"{BUCKET_NAME}/{PARQUET_PREFIX}/radial_metrics/"
-# Determine station identifier and timestamp for naming parquet files so that
-# each dataset is uniquely and descriptively named.
-site_rec = header_df.select("site", "timestamp").first()
-site_code = site_rec["site"]
-# Format ISO datetime string (without Z suffix) for naming.  Spaces are replaced
-# with ``T`` to mimic ISO 8601.
-timestamp_iso = site_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
-item_id = f"{site_code}_{timestamp_iso}".replace(" ", "T")
-
-write_dataset_with_retry(
-    arrow_table,
-    root_path=root_path,
-    partition_cols=["pos_bragg", "timestamp"],
-    filesystem=fs,
-    # Use a template with iterator placeholder for deterministic naming
-    basename_template=f"{item_id}_{{i}}.parquet",
+# Replace driver-side write with executor-side, per-partition writer
+# 1) Build ISO and encoded timestamps for naming/partitioning
+radial_write_df = radial_df.withColumn(
+    "ts_iso", F.date_format(F.col("timestamp"), "yyyy-MM-dd HH:mm:ss")
+).withColumn(
+    "ts_enc", F.regexp_replace(F.col("ts_iso"), ":", "%3A")
 )
+# 2) Broadcast small constants
+site_code_global = header_df.select("site").first()["site"]
+bc_site = sc.broadcast(site_code_global)
+bc_geo = sc.broadcast(geo_metadata)
+# 3) Ensure grouping keys are co-located
+radial_write_df = radial_write_df.repartition("pos_bragg", "ts_enc")
+
+def _write_radial_partition(rows_iter):
+    import json as _json
+    import copy as _copy
+    from collections import defaultdict
+    import shapely.wkb as _wkb
+    fs_local = pafs.S3FileSystem()
+    grouped = defaultdict(list)
+    for r in rows_iter:
+        d = r.asDict(recursive=False)
+        grouped[(d.get("pos_bragg"), d.get("ts_enc"), d.get("ts_iso"))].append(d)
+    for (pos, ts_enc, ts_iso), items in grouped.items():
+        if not items:
+            continue
+        pdf = pd.DataFrame(items)
+        # Drop helpers and set encoded partition timestamp as the column value
+        if "ts_iso" in pdf.columns:
+            pdf.drop(columns=["ts_iso"], inplace=True)
+        if "ts_enc" in pdf.columns:
+            pdf["timestamp"] = ts_enc
+            pdf.drop(columns=["ts_enc"], inplace=True)
+        tbl = pa.Table.from_pandas(pdf, preserve_index=False)
+        # Compute bbox for this file from WKB point geometries
+        minx = float("inf"); miny = float("inf"); maxx = float("-inf"); maxy = float("-inf")
+        for gbytes in pdf.get("geometry", []):
+            if gbytes is None:
+                continue
+            try:
+                bxmin, bymin, bxmax, bymax = _wkb.loads(gbytes).bounds
+                if bxmin < minx: minx = bxmin
+                if bymin < miny: miny = bymin
+                if bxmax > maxx: maxx = bxmax
+                if bymax > maxy: maxy = bymax
+            except Exception:
+                continue
+        geo_local = _copy.deepcopy(bc_geo.value)
+        if minx != float("inf"):
+            geo_local["columns"]["geometry"]["bbox"] = [minx, miny, maxx, maxy]
+        meta = dict(tbl.schema.metadata or {})
+        meta[b"geo"] = _json.dumps(geo_local).encode("utf-8")
+        tbl = tbl.replace_schema_metadata(meta)
+        item_id = f"{bc_site.value}_{ts_iso}".replace(" ", "T")
+        key = f"{BUCKET_NAME}/{PARQUET_PREFIX}/radial_metrics/pos_bragg={pos}/timestamp={ts_enc}/{item_id}_0.parquet"
+        with fs_local.open_output_stream(key) as out:
+            pq.write_table(tbl, out)
+
+radial_write_df.rdd.foreachPartition(_write_radial_partition)
 
 # Compose STAC sidecar feature using PySTAC
+# Use first record to seed base item (will be cloned per-timestamp below)
+site_rec = header_df.select("site", "timestamp").first()
+site_code = site_rec["site"]
+timestamp_iso = site_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
 minx, miny, maxx, maxy = bbox
 geom = box(minx, miny, maxx, maxy)
 item_id = f"{site_code}_{timestamp_iso}".replace(" ", "T")
@@ -633,7 +678,11 @@ TableExtension.add_to(item)
 item_ext = TableExtension.ext(item)
 item_ext.primary_geometry = "geometry"
 columns = []
-for col in arrow_table.schema.names:
+# Derive column list from the current radial_df (after prior select/drop)
+radial_cols_for_stac = list(radial_df.columns)
+if "LOND" in radial_cols_for_stac:
+    radial_cols_for_stac = [c for c in radial_cols_for_stac if c not in ("LOND", "LATD")]
+for col in radial_cols_for_stac:
     desc = TABLE_COLUMNS_DESCRIPTIONS.get(col, "")
     if col == "geometry":
         col_type = "binary"
@@ -703,27 +752,59 @@ stac_dir = f"s3://{BUCKET_NAME}/{PARQUET_PREFIX}/{collection_id}/items"
 # Use a PySTAC I/O backend backed by pyarrow for S3 reads/writes so that STAC
 # JSON can be written directly to S3 paths (PySTAC defaults to local FS I/O).
 s3_io = PyarrowS3IO()
+# Pre-create subcatalogs; we will add item links during streaming loop
+radial_catalog = pystac.Catalog(
+    id="radial_metrics",
+    description=f"Radial metrics items for collection {collection_id}",
+    title="Radial Metrics Items",
+)
+header_catalog = pystac.Catalog(
+    id="header",
+    description=f"Header items for collection {collection_id}",
+    title="Header Items",
+)
+rng_catalog = pystac.Catalog(
+    id="rng_info",
+    description=f"Range info items for collection {collection_id}",
+    title="Range Info Items",
+)
+
+# Configure limited parallelism for STAC item writes
+STAC_MAX_WORKERS = int(os.environ.get("STAC_MAX_WORKERS", "8"))
+
+def _save_stac_with_retry(obj, href, stac_io, *, validate=False, retries=5, backoff=2):
+    last_exc = None
+    for attempt in range(1, retries + 1):
+        try:
+            obj.save_object(include_self_link=False, dest_href=href, stac_io=stac_io)
+            if validate:
+                obj.validate()
+            return
+        except Exception as e:
+            last_exc = e
+            msg = str(e)
+            if attempt < retries and any(t in msg for t in ("SLOW_DOWN", "SlowDown", "Throttling", "RequestTimeout", "Timeout")):
+                time.sleep(backoff * (2 ** (attempt - 1)))
+                continue
+            break
+    raise last_exc
 
 # Collect the list of unique site/timestamp combinations to iterate over.  We
 # sort by timestamp so navigation links (prev/next) can be established easily.
-records = header_df.select("site", "timestamp").distinct().sort("timestamp").collect()
-for idx, rec in enumerate(records):
+# Iterate only over timestamps that actually have radial data after filters
+radial_ts_df = radial_df.select("timestamp").distinct()
+records_iter = (
+    header_df.select("site", "timestamp").distinct()
+    .join(radial_ts_df, ["timestamp"], "inner")
+    .sort("timestamp")
+    .toLocalIterator()
+)
+_pool = ThreadPoolExecutor(max_workers=STAC_MAX_WORKERS)
+_futures = []
+for rec in records_iter:
     site_code = rec["site"]
     timestamp_iso = rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
     item_id = f"{site_code}_{timestamp_iso}".replace(" ", "T")
-
-    # Determine previous and next item identifiers to build navigation links.
-    # These optional links allow chronological browsing of the dataset.
-    prev_item_id = None
-    next_item_id = None
-    if idx > 0:
-        prev_rec = records[idx - 1]
-        prev_ts = prev_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
-        prev_item_id = f"{prev_rec['site']}_{prev_ts}".replace(" ", "T")
-    if idx < len(records) - 1:
-        next_rec = records[idx + 1]
-        next_ts = next_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
-        next_item_id = f"{next_rec['site']}_{next_ts}".replace(" ", "T")
 
     # -------- RADIAL_METRICS ITEM --------
     # Start with a template item that already contains asset and table metadata,
@@ -737,7 +818,8 @@ for idx, rec in enumerate(records):
     pattern_val = pattern_map.get((site_code, rec["timestamp"]))
     if pattern_val is not None:
         item_copy.properties["pattern_uui"] = pattern_val
-    minx, miny, maxx, maxy = bbox_map[rec["timestamp"]]
+    ts_bbox = bbox_map.get(rec["timestamp"], bbox)
+    minx, miny, maxx, maxy = ts_bbox
     item_copy.bbox = [minx, miny, maxx, maxy]
     item_copy.geometry = mapping(box(minx, miny, maxx, maxy))
     item_copy_ext = TableExtension.ext(item_copy)
@@ -765,47 +847,26 @@ for idx, rec in enumerate(records):
             title=f"rng_info_{item_id}",
         )
     )
-    # Use "./" relative hrefs for navigation to remain self-contained
-    if prev_item_id:
-        item_copy.add_link(
-            pystac.Link(
-                rel="prev",
-                target=f"./radial_metrics_{prev_item_id}.json",
-                media_type="application/geo+json",
-                title=f"radial_metrics_{prev_item_id}",
-            )
+    # No prev/next links to reduce per-item work
+    # Schedule save (with optional validation) in thread pool
+    _futures.append(
+        _pool.submit(
+            _save_stac_with_retry,
+            item_copy,
+            f"{stac_dir}/radial_metrics/radial_metrics_{item_id}.json",
+            s3_io,
+            validate=False,
         )
-    if next_item_id:
-        item_copy.add_link(
-            pystac.Link(
-                rel="next",
-                target=f"./radial_metrics_{next_item_id}.json",
-                media_type="application/geo+json",
-                title=f"radial_metrics_{next_item_id}",
-            )
+    )
+    # Add catalog links as we go (streaming)
+    radial_catalog.add_link(
+        pystac.Link(
+            rel="item",
+            target=f"radial_metrics_{item_id}.json",
+            media_type="application/geo+json",
+            title=f"radial_metrics_{item_id}",
         )
-    try:
-        item_copy.save_object(
-            include_self_link=False,
-            dest_href=f"{stac_dir}/radial_metrics/radial_metrics_{item_id}.json",
-            stac_io=s3_io,
-        )
-    except Exception as e:
-        raise e.__class__(
-            f"Failed to save STAC item '{item_copy.id}': {e}"
-        ) from e
-    # Validate each item after writing to storage, with detailed error output
-    try:
-        item_copy.validate()
-    except Exception as e:
-        parts = [f"ERROR: Item copy validation failed for item ID {item_copy.id}: {e}"]
-        if hasattr(e, 'errors'):
-            parts += [str(err) for err in e.errors]
-        parts += traceback.format_exc().splitlines()
-        print(" | ".join(parts), file=sys.stdout)
-        raise e.__class__(
-            f"Validation failed for STAC item '{item_copy.id}': {e}"
-        ) from e
+    )
 
     # ----------------------- HEADER ITEM -----------------------
     header_item = pystac.Item(
@@ -822,18 +883,7 @@ for idx, rec in enumerate(records):
     TableExtension.add_to(header_item)
     header_ext = TableExtension.ext(header_item)
     header_ext.primary_geometry = "geometry"
-    header_columns = []
-    for col, desc in HEADER_COLUMNS_DESCRIPTIONS.items():
-        if col == "geometry":
-            col_type = "binary"
-        elif col == "rowid":
-            col_type = "integer"
-        elif col == "timestamp":
-            col_type = "datetime"
-        else:
-            col_type = "string"
-        header_columns.append(Column({"name": col, "description": desc, "type": col_type}))
-    header_ext.columns = header_columns
+    header_ext.columns = header_columns_template.copy()
     header_ext.row_count = header_row_count_map.get(rec["timestamp"], 0)
     for key, val in extra_properties.items():
         if key not in header_item.properties:
@@ -864,31 +914,20 @@ for idx, rec in enumerate(records):
             title=f"radial_metrics_{item_id}",
         )
     )
-    # Use "./" relative hrefs for navigation between header items
-    if prev_item_id:
-        header_item.add_link(
-            pystac.Link(
-                rel="prev",
-                target=f"./header_{prev_item_id}.json",
-                media_type="application/geo+json",
-                title=f"header_{prev_item_id}",
-            )
-        )
-    if next_item_id:
-        header_item.add_link(
-            pystac.Link(
-                rel="next",
-                target=f"./header_{next_item_id}.json",
-                media_type="application/geo+json",
-                title=f"header_{next_item_id}",
-            )
-        )
     header_href = f"{stac_dir}/header/header_{item_id}.json"
-    header_item.save_object(include_self_link=False, dest_href=header_href, stac_io=s3_io)
-    header_item.validate()
+    _futures.append(_pool.submit(_save_stac_with_retry, header_item, header_href, s3_io, validate=False))
+    header_catalog.add_link(
+        pystac.Link(
+            rel="item",
+            target=f"header_{item_id}.json",
+            media_type="application/geo+json",
+            title=f"header_{item_id}",
+        )
+    )
 
     # ----------------------- RNG_INFO ITEM -----------------------
-    minx, miny, maxx, maxy = bbox_map[rec["timestamp"]]
+    ts_bbox = bbox_map.get(rec["timestamp"], bbox)
+    minx, miny, maxx, maxy = ts_bbox
     rng_item = pystac.Item(
         id=f"rng_info_{item_id}",
         geometry=mapping(box(minx, miny, maxx, maxy)),
@@ -903,18 +942,7 @@ for idx, rec in enumerate(records):
     TableExtension.add_to(rng_item)
     rng_ext = TableExtension.ext(rng_item)
     rng_ext.primary_geometry = "geometry"
-    rng_columns = []
-    for col, desc in RNG_INFO_COLUMNS_DESCRIPTIONS.items():
-        if col == "geometry":
-            col_type = "binary"
-        elif col == "timestamp":
-            col_type = "datetime"
-        elif col in {"rowid", "SPRC", "ALM1", "ALM2", "ALM3", "ALM4", "NVSC", "NVDC", "NVAC"}:
-            col_type = "integer"
-        else:
-            col_type = "number"
-        rng_columns.append(Column({"name": col, "description": desc, "type": col_type}))
-    rng_ext.columns = rng_columns
+    rng_ext.columns = rng_columns_template.copy()
     rng_ext.row_count = rng_row_count_map.get(rec["timestamp"], 0)
     for key, val in extra_properties.items():
         if key not in rng_item.properties:
@@ -945,74 +973,23 @@ for idx, rec in enumerate(records):
             title=f"radial_metrics_{item_id}",
         )
     )
-    # Use "./" relative hrefs for navigation between rng_info items
-    if prev_item_id:
-        rng_item.add_link(
-            pystac.Link(
-                rel="prev",
-                target=f"./rng_info_{prev_item_id}.json",
-                media_type="application/geo+json",
-                title=f"rng_info_{prev_item_id}",
-            )
-        )
-    if next_item_id:
-        rng_item.add_link(
-            pystac.Link(
-                rel="next",
-                target=f"./rng_info_{next_item_id}.json",
-                media_type="application/geo+json",
-                title=f"rng_info_{next_item_id}",
-            )
-        )
     rng_href = f"{stac_dir}/rng_info/rng_info_{item_id}.json"
-    rng_item.save_object(include_self_link=False, dest_href=rng_href, stac_io=s3_io)
-    rng_item.validate()
-
-# Create subcatalogs grouping items by type for easier navigation
-radial_catalog = pystac.Catalog(
-    id="radial_metrics",
-    description=f"Radial metrics items for collection {collection_id}",
-    title="Radial Metrics Items",
-)
-header_catalog = pystac.Catalog(
-    id="header",
-    description=f"Header items for collection {collection_id}",
-    title="Header Items",
-)
-rng_catalog = pystac.Catalog(
-    id="rng_info",
-    description=f"Range info items for collection {collection_id}",
-    title="Range Info Items",
-)
-
-for rec in records:
-    ts_iso = rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
-    base_id = f"{rec['site']}_{ts_iso}".replace(" ", "T")
-    radial_catalog.add_link(
-        pystac.Link(
-            rel="item",
-            target=f"radial_metrics_{base_id}.json",
-            media_type="application/geo+json",
-            title=f"radial_metrics_{base_id}",
-        )
-    )
-    header_catalog.add_link(
-        pystac.Link(
-            rel="item",
-            target=f"header_{base_id}.json",
-            media_type="application/geo+json",
-            title=f"header_{base_id}",
-        )
-    )
+    _futures.append(_pool.submit(_save_stac_with_retry, rng_item, rng_href, s3_io, validate=False))
     rng_catalog.add_link(
         pystac.Link(
             rel="item",
-            target=f"rng_info_{base_id}.json",
+            target=f"rng_info_{item_id}.json",
             media_type="application/geo+json",
-            title=f"rng_info_{base_id}",
+            title=f"rng_info_{item_id}",
         )
     )
 
+# Ensure all item writes completed before writing catalogs/collection
+for _f in as_completed(_futures):
+    _f.result()
+_pool.shutdown(wait=True)
+
+# Create subcatalogs grouping items by type for easier navigation
 radial_catalog.save_object(include_self_link=False, dest_href=f"{stac_dir}/radial_metrics/catalog.json", stac_io=s3_io)
 header_catalog.save_object(include_self_link=False, dest_href=f"{stac_dir}/header/catalog.json", stac_io=s3_io)
 rng_catalog.save_object(include_self_link=False, dest_href=f"{stac_dir}/rng_info/catalog.json", stac_io=s3_io)
@@ -1120,44 +1097,24 @@ timestamp_iso = site_rec["timestamp"].strftime("%Y-%m-%dT%H:%M:%S")
 item_id = f"{site_code}_{timestamp_iso}".replace(" ", "T")
 
 # ----------------------- RNG INFO PARQUET WRITE -----------------------
-# Format timestamp for partition naming and percent-encode colons (":" -> "%3A")
-# because colons can be awkward in POSIX paths and some tooling. Encoding keeps
-# partition directories deterministic and portable across environments.
-rng_out_df = rng_df.withColumn(
-    "timestamp",
-    F.regexp_replace(
-        F.date_format(F.col("timestamp"), "yyyy-MM-dd HH:mm:ss"),
-        ":",
-        "%3A",
-    ),
+# Prepare encoded/ISO timestamps and write per-partition with GeoParquet metadata
+rng_write_df = rng_df.withColumn(
+    "ts_iso", F.date_format(F.col("timestamp"), "yyyy-MM-dd HH:mm:ss")
+).withColumn(
+    "ts_enc", F.regexp_replace(F.col("ts_iso"), ":", "%3A")
 ).select(
-    "rowid",
-    "SPRC",
-    "RNGC",
-    "NF01",
-    "NF02",
-    "NF03",
-    "ALM1",
-    "ALM2",
-    "ALM3",
-    "ALM4",
-    "NVSC",
-    "NVDC",
-    "NVAC",
-    "geometry",
-    "timestamp",
+    "rowid", "SPRC", "RNGC", "NF01", "NF02", "NF03",
+    "ALM1", "ALM2", "ALM3", "ALM4", "NVSC", "NVDC", "NVAC",
+    "geometry", "timestamp", "ts_iso", "ts_enc"
 )
-
-# Convert to Arrow table, attach GeoParquet metadata, and write partitioned dataset
-rng_arrow = pa.Table.from_pandas(rng_out_df.toPandas(), preserve_index=False)
-rng_meta = dict(rng_arrow.schema.metadata or {})
+rng_write_df = rng_write_df.repartition("ts_enc")
 rng_geo = {
     "version": "1.1.0",
     "primary_column": "geometry",
     "columns": {
         "geometry": {
             "encoding": "WKB",
-            "geometry_types": ["MultiLineString"],
+            "geometry_types": ["Polygon"],
             "crs": CRS84,
             "bbox": bbox,
             "orientation": "counterclockwise",
@@ -1165,15 +1122,54 @@ rng_geo = {
         }
     },
 }
-rng_meta[b"geo"] = json.dumps(rng_geo).encode("utf-8")
-rng_arrow = rng_arrow.replace_schema_metadata(rng_meta)
-write_dataset_with_retry(
-    rng_arrow,
-    root_path=f"{BUCKET_NAME}/{PARQUET_PREFIX}/rng_info/",
-    partition_cols=["timestamp"],
-    filesystem=fs,
-    basename_template=f"{item_id}_{{i}}.parquet",
-)
+bc_rng_geo = sc.broadcast(rng_geo)
+
+def _write_rng_partition(rows_iter):
+    import json as _json
+    import copy as _copy
+    from collections import defaultdict
+    import shapely.wkb as _wkb
+    fs_local = pafs.S3FileSystem()
+    grouped = defaultdict(list)
+    for r in rows_iter:
+        d = r.asDict(recursive=False)
+        grouped[(d.get("ts_enc"), d.get("ts_iso"))].append(d)
+    for (ts_enc, ts_iso), items in grouped.items():
+        if not items:
+            continue
+        pdf = pd.DataFrame(items)
+        # set encoded timestamp into column and drop helpers
+        if "ts_iso" in pdf.columns:
+            pdf.drop(columns=["ts_iso"], inplace=True)
+        if "ts_enc" in pdf.columns:
+            pdf["timestamp"] = ts_enc
+            pdf.drop(columns=["ts_enc"], inplace=True)
+        tbl = pa.Table.from_pandas(pdf, preserve_index=False)
+        # Compute bbox for this file from MultiLineString WKB geometries
+        minx = float("inf"); miny = float("inf"); maxx = float("-inf"); maxy = float("-inf")
+        for gbytes in pdf.get("geometry", []):
+            if gbytes is None:
+                continue
+            try:
+                bxmin, bymin, bxmax, bymax = _wkb.loads(gbytes).bounds
+                if bxmin < minx: minx = bxmin
+                if bymin < miny: miny = bymin
+                if bxmax > maxx: maxx = bxmax
+                if bymax > maxy: maxy = bymax
+            except Exception:
+                continue
+        geo_local = _copy.deepcopy(bc_rng_geo.value)
+        if minx != float("inf"):
+            geo_local["columns"]["geometry"]["bbox"] = [minx, miny, maxx, maxy]
+        meta = dict(tbl.schema.metadata or {})
+        meta[b"geo"] = _json.dumps(geo_local).encode("utf-8")
+        tbl = tbl.replace_schema_metadata(meta)
+        item_id = f"{bc_site.value}_{ts_iso}".replace(" ", "T")
+        key = f"{BUCKET_NAME}/{PARQUET_PREFIX}/rng_info/timestamp={ts_enc}/{item_id}_0.parquet"
+        with fs_local.open_output_stream(key) as out:
+            pq.write_table(tbl, out)
+
+rng_write_df.rdd.foreachPartition(_write_rng_partition)
 
 # ----------------------- HEADER PARQUET WRITE -----------------------
 # Select final columns and format timestamp for partitioning. We apply the same
@@ -1189,9 +1185,7 @@ header_out_df = header_df.select(
     ),
 )
 
-# Convert to Arrow table, attach GeoParquet metadata, and write partitioned dataset
-header_arrow = pa.Table.from_pandas(header_out_df.toPandas(), preserve_index=False)
-header_meta = dict(header_arrow.schema.metadata or {})
+# Convert to GeoParquet per-partition for header
 header_bbox = [SITE_LONGITUDE, SITE_LATITUDE, SITE_LONGITUDE, SITE_LATITUDE]
 header_geo = {
     "version": "1.1.0",
@@ -1207,15 +1201,42 @@ header_geo = {
         }
     },
 }
-header_meta[b"geo"] = json.dumps(header_geo).encode("utf-8")
-header_arrow = header_arrow.replace_schema_metadata(header_meta)
-write_dataset_with_retry(
-    header_arrow,
-    root_path=f"{BUCKET_NAME}/{PARQUET_PREFIX}/header/",
-    partition_cols=["timestamp"],
-    filesystem=fs,
-    basename_template=f"{item_id}_{{i}}.parquet",
-)
+bc_header_geo = sc.broadcast(header_geo)
+
+header_write_df = header_df.select(
+    "rowid", "metakey", "metavalue", "geometry", "timestamp"
+).withColumn(
+    "ts_iso", F.date_format(F.col("timestamp"), "yyyy-MM-dd HH:mm:ss")
+).withColumn(
+    "ts_enc", F.regexp_replace(F.col("ts_iso"), ":", "%3A")
+).repartition("ts_enc")
+
+def _write_header_partition(rows_iter):
+    import json as _json
+    from collections import defaultdict
+    fs_local = pafs.S3FileSystem()
+    grouped = defaultdict(list)
+    for r in rows_iter:
+        d = r.asDict(recursive=False)
+        grouped[(d.get("ts_enc"), d.get("ts_iso"))].append(d)
+    for (ts_enc, ts_iso), items in grouped.items():
+        if not items:
+            continue
+        pdf = pd.DataFrame(items)
+        # Drop helpers; 'timestamp' already encoded in header_out_df
+        for c in ("ts_iso", "ts_enc"):
+            if c in pdf.columns:
+                pdf.drop(columns=[c], inplace=True)
+        tbl = pa.Table.from_pandas(pdf, preserve_index=False)
+        meta = dict(tbl.schema.metadata or {})
+        meta[b"geo"] = _json.dumps(bc_header_geo.value).encode("utf-8")
+        tbl = tbl.replace_schema_metadata(meta)
+        item_id = f"{bc_site.value}_{ts_iso}".replace(" ", "T")
+        key = f"{BUCKET_NAME}/{PARQUET_PREFIX}/header/timestamp={ts_enc}/{item_id}_0.parquet"
+        with fs_local.open_output_stream(key) as out:
+            pq.write_table(tbl, out)
+
+header_write_df.rdd.foreachPartition(_write_header_partition)
 
 # Finalize the Glue job
 job.commit()

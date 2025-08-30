@@ -383,7 +383,8 @@ run_aws glue create-job \
   --role $GLUE_ROLE_NAME \
   --command "Name=glueetl,ScriptLocation=s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/parse_lluv_to_parquet_radial_metrics.py,PythonVersion=3" \
   --default-arguments "$DEFAULT_ARGS" \
-  --max-capacity 20 \
+  --number-of-workers 6 \
+  --worker-type G.2X \
   --profile $PROFILE
 
 # Captura el output y extrae el job_run_id
@@ -429,4 +430,3 @@ fi
 CMD+=" --db-name YOUR_ATHENA_DB"
 echo "To load the generated radial metrics into an Athena database, run:"
 echo "  $CMD"
-
