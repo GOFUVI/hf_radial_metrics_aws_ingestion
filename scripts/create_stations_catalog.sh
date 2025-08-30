@@ -6,9 +6,11 @@
 #   Scan one-level subdirectories of an S3 prefix representing multiple stations for STAC catalog.json files,
 #   build a STAC catalog locally using those station catalogs and upload the catalog to S3.
 # Usage:
-#   ./create_stations_catalog.sh --stations-prefix STATIONS_PREFIX [--profile PROFILE] [--log-dir LOG_DIR] [--help]
+#   ./create_stations_catalog.sh --stations-prefix STATIONS_PREFIX [--catalog-id CATALOG_ID]
+#       [--profile PROFILE] [--log-dir LOG_DIR] [--help]
 # Options:
 #   --stations-prefix STATIONS_PREFIX  S3 prefix representing stations root (e.g., s3://bucket/path/stations/).
+#   --catalog-id CATALOG_ID            Catalog ID for the root catalog (default: "HF-Radar stations").
 #   --profile PROFILE                 AWS CLI profile to use (default: default).
 #   --log-dir LOG_DIR                 Directory for log file (default: current working directory).
 #   --help                            Display this help and exit.
@@ -24,9 +26,11 @@ set -euo pipefail
 
 usage() {
     cat <<EOT
-Usage: $0 --stations-prefix STATIONS_PREFIX [--profile PROFILE] [--log-dir LOG_DIR] [--help]
+Usage: $0 --stations-prefix STATIONS_PREFIX [--catalog-id CATALOG_ID]
+              [--profile PROFILE] [--log-dir LOG_DIR] [--help]
 Options:
   --stations-prefix STATIONS_PREFIX  S3 prefix representing stations root.
+  --catalog-id CATALOG_ID            Catalog ID for the root catalog (default: "HF-Radar stations").
   --profile PROFILE                 AWS CLI profile (default: default).
   --log-dir LOG_DIR                 Directory for logs (default: current working directory).
   --help                            Display this help and exit.
@@ -49,6 +53,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_DIR="$(pwd)"
 PROFILE="default"
 STATIONS_PREFIX=""
+CATALOG_ID="HF-Radar stations"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -58,6 +63,8 @@ while [[ $# -gt 0 ]]; do
             PROFILE="$2"; shift 2;;
         --log-dir)
             LOG_DIR="$2"; shift 2;;
+        --catalog-id)
+            CATALOG_ID="$2"; shift 2;;
         --help)
             usage; exit 0;;
         *)
@@ -118,7 +125,7 @@ log "Building Docker image..."
 docker build -f "$SCRIPT_DIR/Dockerfile.station_catalog" -t "$IMAGE_NAME" "$SCRIPT_DIR" >> "$LOG_FILE" 2>&1
 
 log "Building STAC catalog..."
-if docker run --rm -v "$WORK_DIR:/data" "$IMAGE_NAME" /data "${catalogs[@]}" 2>&1 | tee -a "$LOG_FILE"; then
+if docker run --rm -v "$WORK_DIR:/data" "$IMAGE_NAME" /data "$CATALOG_ID" "${catalogs[@]}" 2>&1 | tee -a "$LOG_FILE"; then
     log "Uploading catalog to ${STATIONS_PREFIX}catalog.json"
     run_aws s3 cp "$WORK_DIR/catalog.json" "${STATIONS_PREFIX}catalog.json" --profile "$PROFILE" >/dev/null
     log "Catalog saved to ${STATIONS_PREFIX}catalog.json"

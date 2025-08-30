@@ -86,7 +86,7 @@ The repository provides several command-line interface (CLI) scripts (located in
 - `ingest_hf.sh`: Ingests HF-Radar LLUV files into GeoParquet on S3 via AWS Glue. Parses LLUV from an S3 input path, writes Parquet with WKB geometry, and prints a sample `ingest_hf_db.sh` command for registering Athena tables. Supports filtering (range/bearing) and incremental runs.
 - `ingest_hf_db.sh`: (Re)registers Parquet datasets into an Athena database without re-running the Glue conversion[\[3\]]. Creates the database if needed and defines the three external tables pointing to existing Parquet data.
 - `create_station_catalog.sh`: Builds a STAC station catalog by scanning a station’s S3 folder for Collections and assembling a `catalog.json` with relative links[\[4\]].
-- `create_stations_catalog.sh`: Builds a root STAC catalog that links multiple station catalogs under a common prefix. Typical usage: `scripts/create_stations_catalog.sh --stations-prefix s3://bucket/path/stations/`.
+- `create_stations_catalog.sh`: Builds a root STAC catalog that links multiple station catalogs under a common prefix. Typical usage: `scripts/create_stations_catalog.sh --stations-prefix s3://bucket/path/stations/`. Use `--catalog-id` to customize the identifier of the root catalog (default "HF-Radar stations").
 - Auxiliary Python: `lluv_parser.py` (LLUV parsing used by Glue) and `parse_lluv_to_parquet_radial_metrics.py` (Glue ETL to read/filter LLUV, create geometry, write Parquet, and generate STAC Items)[\[6\]]. These run inside Glue or Docker, not directly by users.
 
 For detailed options of each script, run them with the `--help` flag (e.g. `scripts/ingest_hf.sh --help`). Below, we illustrate common usage patterns with examples.
@@ -159,7 +159,8 @@ In this command:
 
     scripts/create_stations_catalog.sh \
       --stations-prefix s3://mybucket/processed/ \
-      --profile default
+      --profile default \
+      --catalog-id "HF-Radar network"
 
     This scans immediate subfolders of the given prefix for station `catalog.json` files and assembles a top-level `catalog.json` that links each station catalog. The root catalog is written to `s3://mybucket/processed/catalog.json`, providing a single entry point across stations.
 
