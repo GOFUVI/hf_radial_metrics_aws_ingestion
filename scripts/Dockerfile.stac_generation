@@ -1,0 +1,8 @@
+FROM python:3.11-slim
+
+RUN pip install --no-cache-dir pyarrow pandas shapely "pystac[validation]"
+
+WORKDIR /app
+COPY generate_station_stac.py /app/
+
+ENTRYPOINT ["python", "/app/generate_station_stac.py"]
