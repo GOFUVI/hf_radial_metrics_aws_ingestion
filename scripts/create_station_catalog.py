@@ -16,20 +16,31 @@ from typing import List
 from pystac import Catalog, CatalogType, read_file
 
 
-def build_catalog(station_dir: Path, catalog_id: str, collection_paths: List[Path]) -> None:
+def build_catalog(
+    station_dir: Path,
+    catalog_id: str,
+    collection_paths: List[Path],
+    *,
+    validate: bool = False,
+) -> None:
     """Create a STAC catalog under ``station_dir``.
 
     Parameters
     ----------
     station_dir:
         Directory where the resulting ``catalog.json`` and referenced assets
-        will be written.  The directory is created beforehand by the caller.
+        will be written. The directory is created beforehand by the caller.
     catalog_id:
-        Identifier assigned to the root catalog.  This is usually the HF station
+        Identifier assigned to the root catalog. This is usually the HF station
         code but can be any string.
     collection_paths:
         Paths to one or more STAC collection JSON files that should become the
         direct children of the catalog.
+    validate:
+        If ``True``, validate the generated catalog with PySTAC after it is
+        written. Validation adds a small overhead but guarantees the catalog
+        complies with the STAC specification. When ``False`` (the default), the
+        catalog is written without validation.
     """
 
     # Instantiate the root catalog with a minimal description.  The STAC spec
@@ -68,10 +79,12 @@ def build_catalog(station_dir: Path, catalog_id: str, collection_paths: List[Pat
         catalog_type=CatalogType.SELF_CONTAINED,
     )
 
-    # Validate only the root catalog.  The child collections were assumed to be
-    # validated during their own creation.  If validation fails an exception is
-    # raised which causes the script to exit with a non-zero status code.
-    Catalog.from_file(str(station_dir / "catalog.json")).validate()
+    if validate:
+        # Validate only the root catalog. The child collections were assumed to
+        # be validated during their own creation. If validation fails an
+        # exception is raised which causes the script to exit with a non-zero
+        # status code.
+        Catalog.from_file(str(station_dir / "catalog.json")).validate()
 
 
 def main(args: List[str]) -> None:
@@ -80,20 +93,28 @@ def main(args: List[str]) -> None:
     Parameters
     ----------
     args:
-        List of command-line arguments *excluding* the script name.  The first
+        List of command-line arguments *excluding* the script name. The first
         argument is the output directory, the second is the catalog identifier,
-        and the remaining arguments are paths to collection JSON files.
+        and the remaining arguments are paths to collection JSON files. Passing
+        ``--validate`` as the final argument enables STAC validation of the
+        resulting catalog.
     """
+    validate = False
+    if args and args[-1] == "--validate":
+        validate = True
+        args = args[:-1]
+
     if len(args) < 3:
         print(
-            "Usage: create_station_catalog.py <station_dir> <catalog_id> <collection_path> [collection_path...]",
+            "Usage: create_station_catalog.py <station_dir> <catalog_id> <collection_path> [collection_path...] [--validate]",
             file=sys.stderr,
         )
         sys.exit(1)
+
     station_dir = Path(args[0])
     catalog_id = args[1]
     collection_paths = [Path(p) for p in args[2:]]
-    build_catalog(station_dir, catalog_id, collection_paths)
+    build_catalog(station_dir, catalog_id, collection_paths, validate=validate)
 
 
 if __name__ == "__main__":

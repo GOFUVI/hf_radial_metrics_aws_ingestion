@@ -5,7 +5,9 @@
 # Description:
 #   Register previously generated HF-Radar Parquet assets into an AWS Athena
 #   database. The assets are expected to be located in an S3 prefix produced by
-#   the companion ingest_hf.sh script.
+#   the companion ingest_hf.sh script. Row identifiers in the tables are
+#   generated via hashes of timestamp, geometry, pos_bragg, and SPDC when
+#   present and remain stable across multiple runs.
 #
 # Usage:
 #   ./ingest_hf_db.sh \
@@ -133,7 +135,7 @@ mkdir -p "$LOG_DIR"
 SCRIPT_NAME=$(basename "$0")
 LOG_FILE="${LOG_DIR}/${SCRIPT_NAME}.log"
 rm -f "$LOG_FILE"
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $@" | tee -a "$LOG_FILE"; }
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $*" | tee -a "$LOG_FILE"; }
 
 if [ -z "$BUCKET_NAME" ]; then
     echo "Error: --bucket-name is required" >&2

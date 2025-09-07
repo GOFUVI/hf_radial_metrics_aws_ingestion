@@ -6,6 +6,8 @@
 #   Ingest high-frequency radial metrics in LLUV format into AWS Athena and AWS Glue.
 #   Processes LLUV files from S3, applies optional filters, manages AWS Glue
 #   service roles, and triggers AWS Glue jobs to convert data to Parquet format.
+#   Row identifiers are generated from hashes of timestamp, geometry, pos_bragg,
+#   and SPDC when present so they remain unique across multiple ingestion runs.
 #
 # Usage:
 #   ./ingest_hf.sh \
@@ -17,6 +19,7 @@
 #     [--profile PROFILE] \
 #     [--parquet-prefix PARQUET_PREFIX] \
 #     [--enable-cloudwatch-logs BOOL] \
+#     [--overwrite BOOL] \
 #     [--refresh-role BOOL] \
 #     [--help]
 #
@@ -29,10 +32,9 @@
 #   --parquet-prefix PARQUET_PREFIX   S3 prefix under bucket for Parquet outputs (default: parquet); radial metrics
 #                                     are written under a radial_metrics/ subfolder.
 #   --columns COLUMNS                 Optional comma-separated list of radial_metrics columns to import. LOND and LATD used for geometry and dropped if not included; pos_bragg is always included for partitioning.
-#   --collection COLLECTION_ID        STAC collection ID for items; if not provided, defaults to station code plus start and end timestamps.
-#   --stac-item-properties-json JSON_FILE           Path to JSON file with additional STAC item properties; fields that duplicate generated ones will be ignored.
-#   --stac-collection-properties-json JSON_FILE     Path to JSON file with additional STAC collection properties; fields that duplicate generated ones will be ignored.
 #   --enable-cloudwatch-logs BOOL     Enable CloudWatch logging (true/false, default: false).
+#   --overwrite BOOL                  Overwrite existing outputs (true/false, default: true). When false, only
+#                                     new or incomplete files are processed.
 #   --refresh-role BOOL               Refresh Glue service role (true/false, default: false).
 #   --site-longitude LONGITUDE        Longitude of the station for header geometry (required).
 #   --site-latitude LATITUDE          Latitude of the station for header geometry (required).
@@ -52,7 +54,7 @@
 
 usage() {
     cat <<EOF
-    Usage: $0 --input-prefix INPUT_PREFIX --max-range MAX_RANGE --bear-values BEAR_VALUES [--columns COLUMNS] [--profile PROFILE] --bucket-name BUCKET_NAME [--parquet-prefix PARQUET_PREFIX] [--collection COLLECTION_ID] [--stac-item-properties-json JSON_FILE] [--enable-cloudwatch-logs BOOL] [--refresh-role BOOL] [--log-dir LOG_DIR] [--help]
+    Usage: $0 --input-prefix INPUT_PREFIX --max-range MAX_RANGE --bear-values BEAR_VALUES [--columns COLUMNS] [--profile PROFILE] --bucket-name BUCKET_NAME [--parquet-prefix PARQUET_PREFIX] [--enable-cloudwatch-logs BOOL] [--overwrite BOOL] [--refresh-role BOOL] [--log-dir LOG_DIR] [--help]
 Options:
   --input-prefix INPUT_PREFIX       S3 prefix for input LLUV files.
   --max-range MAX_RANGE             Filter records with RNGE <= MAX_RANGE.
@@ -62,10 +64,8 @@ Options:
   --parquet-prefix PARQUET_PREFIX   S3 prefix under bucket for Parquet outputs (default: parquet); radial metrics are
                                     stored under a radial_metrics/ subfolder.
   --columns COLUMNS                 Optional comma-separated list of radial_metrics columns to import. LOND and LATD used for geometry and dropped if not included; pos_bragg is always included for partitioning.
-  --collection COLLECTION_ID        STAC collection ID for items; if not provided, defaults to station code plus start and end timestamps.
-  --stac-item-properties-json JSON_FILE      Path to JSON file with additional STAC item properties; fields that duplicate generated ones will be ignored.
-  --stac-collection-properties-json JSON_FILE  Path to JSON file with additional STAC collection properties; fields that duplicate generated ones will be ignored.
   --enable-cloudwatch-logs BOOL     Enable CloudWatch logging (true/false, default: false).
+  --overwrite BOOL                  Overwrite existing outputs (true/false, default: true). When false, only new or incomplete files are processed.
   --refresh-role BOOL               Refresh Glue service role (true/false, default: false).
   --site-longitude LONGITUDE        Longitude of the station for header geometry (required).
   --site-latitude LATITUDE          Latitude of the station for header geometry (required).
@@ -117,9 +117,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROFILE="default"
 BUCKET_NAME=""
 PARQUET_PREFIX=""
-COLLECTION=""
-STAC_ITEM_PROPERTIES_JSON=""
-STAC_COLLECTION_PROPERTIES_JSON=""
 INPUT_PREFIX="s3://$BUCKET_NAME/hf_processing/*/*/results/Radial_Metrics/*"
 # Station coordinates for header geometry
 SITE_LONGITUDE=""
@@ -130,10 +127,11 @@ BEAR_VALUES=""
 # Behavior flags
 ENABLE_CLOUDWATCH_LOGS="false"
 REFRESH_ROLE="false"
+OVERWRITE="true"
 
 # Parse command-line options
 SHORTOPTS=
-LONGOPTS=input-prefix:,max-range:,bear-values:,columns:,collection:,stac-item-properties-json:,stac-collection-properties-json:,profile:,bucket-name:,parquet-prefix:,enable-cloudwatch-logs:,refresh-role:,site-longitude:,site-latitude:,log-dir:,help
+LONGOPTS=input-prefix:,max-range:,bear-values:,columns:,profile:,bucket-name:,parquet-prefix:,enable-cloudwatch-logs:,overwrite:,refresh-role:,site-longitude:,site-latitude:,log-dir:,help
 
 PARSED_OPTS=$(getopt --options="$SHORTOPTS" --longoptions="$LONGOPTS" --name "$0" -- "$@")
 if [ $? -ne 0 ]; then
@@ -151,12 +149,6 @@ while true; do
             BEAR_VALUES="$2"; shift 2;;
         --columns)
             COLUMNS="$2"; shift 2;;
-        --collection)
-            COLLECTION="$2"; shift 2;;
-        --stac-item-properties-json)
-            STAC_ITEM_PROPERTIES_JSON="$2"; shift 2;;
-        --stac-collection-properties-json)
-            STAC_COLLECTION_PROPERTIES_JSON="$2"; shift 2;;
         --profile)
             PROFILE="$2"; shift 2;;
         --bucket-name)
@@ -165,6 +157,8 @@ while true; do
             PARQUET_PREFIX="$2"; shift 2;;
         --enable-cloudwatch-logs)
             ENABLE_CLOUDWATCH_LOGS="$2"; shift 2;;
+        --overwrite)
+            OVERWRITE="$2"; shift 2;;
         --refresh-role)
             REFRESH_ROLE="$2"; shift 2;;
         --site-longitude)
@@ -194,7 +188,7 @@ mkdir -p "$LOG_DIR"
 SCRIPT_NAME=$(basename "$0")
 LOG_FILE="${LOG_DIR}/${SCRIPT_NAME}.log"
 rm -f "$LOG_FILE"
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $@" | tee -a "$LOG_FILE"; }
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $*" | tee -a "$LOG_FILE"; }
 
 if [ -z "$BUCKET_NAME" ]; then
     echo "Error: --bucket-name is required" >&2
@@ -332,27 +326,12 @@ fi
 
 # Copy Python modules required by the Glue job to S3
 log "Copying ingestion Python modules to S3 bucket..."
-for py in parse_lluv_to_parquet_radial_metrics.py lluv_parser.py parquet_stac_utils.py; do
+for py in parse_lluv_to_parquet_radial_metrics.py lluv_parser.py; do
     if ! run_aws s3 cp "$SCRIPT_DIR/$py" s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/$py --profile $PROFILE; then
         log "Error: failed to copy $py to s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/"
         exit 1
     fi
 done
-# Upload local STAC item properties JSON to S3 so Glue can fetch extra properties
-if [ -n "$STAC_ITEM_PROPERTIES_JSON" ]; then
-    STAC_JSON_BASENAME=$(basename "$STAC_ITEM_PROPERTIES_JSON")
-    log "Uploading STAC item properties JSON to S3: $STAC_ITEM_PROPERTIES_JSON"
-    run_aws s3 cp "$STAC_ITEM_PROPERTIES_JSON" s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/"$STAC_JSON_BASENAME" --profile $PROFILE
-    STAC_ITEM_PROPERTIES_JSON="s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/$STAC_JSON_BASENAME"
-fi
-
-# Upload local STAC collection properties JSON to S3 so Glue can fetch extra properties
-if [ -n "$STAC_COLLECTION_PROPERTIES_JSON" ]; then
-    COLL_JSON_BASENAME=$(basename "$STAC_COLLECTION_PROPERTIES_JSON")
-    log "Uploading STAC collection properties JSON to S3: $STAC_COLLECTION_PROPERTIES_JSON"
-    run_aws s3 cp "$STAC_COLLECTION_PROPERTIES_JSON" s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/"$COLL_JSON_BASENAME" --profile $PROFILE
-    STAC_COLLECTION_PROPERTIES_JSON="s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/$COLL_JSON_BASENAME"
-fi
 
 # Si el Glue job ya existe, eliminarlo primero
 if aws glue get-job --job-name "$GLUE_JOB_NAME" --region "$REGION" --profile "$PROFILE" >/dev/null 2>&1; then
@@ -362,20 +341,8 @@ else
     log "Glue job $GLUE_JOB_NAME does not exist; creating a new one."
 fi
 # Create Glue job with updated script location and default arguments
-# Build the default-arguments JSON, including --COLLECTION only if provided
-DEFAULT_ARGS="{\"--JOB_NAME\":\"$GLUE_JOB_NAME\",\"--INPUT_PREFIX\":\"$INPUT_PREFIX\",\"--BUCKET_NAME\":\"$BUCKET_NAME\",\"--PARQUET_PREFIX\":\"$PARQUET_PREFIX\",\"--MAX_RANGE\":\"$MAX_RANGE\",\"--BEAR_VALUES\":\"$BEAR_VALUES\",\"--COLUMNS\":\"$COLUMNS\",\"--SITE_LONGITUDE\":\"$SITE_LONGITUDE\",\"--SITE_LATITUDE\":\"$SITE_LATITUDE\",\"--extra-py-files\":\"s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/lluv_parser.py,s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/parquet_stac_utils.py\""
-if [ -n "$COLLECTION" ]; then
-    DEFAULT_ARGS+=",\"--COLLECTION\":\"$COLLECTION\""
-fi
-# Include optional STAC item properties JSON if provided
-if [ -n "$STAC_ITEM_PROPERTIES_JSON" ]; then
-    DEFAULT_ARGS+=",\"--STAC_ITEM_PROPERTIES_JSON\":\"$STAC_ITEM_PROPERTIES_JSON\""
-fi
-# Include optional STAC collection properties JSON if provided
-if [ -n "$STAC_COLLECTION_PROPERTIES_JSON" ]; then
-    DEFAULT_ARGS+=",\"--STAC_COLLECTION_PROPERTIES_JSON\":\"$STAC_COLLECTION_PROPERTIES_JSON\""
-fi
-DEFAULT_ARGS+=",\"--additional-python-modules\":\"shapely,pystac[validation]\"}"
+DEFAULT_ARGS="{\"--JOB_NAME\":\"$GLUE_JOB_NAME\",\"--INPUT_PREFIX\":\"$INPUT_PREFIX\",\"--BUCKET_NAME\":\"$BUCKET_NAME\",\"--PARQUET_PREFIX\":\"$PARQUET_PREFIX\",\"--MAX_RANGE\":\"$MAX_RANGE\",\"--BEAR_VALUES\":\"$BEAR_VALUES\",\"--COLUMNS\":\"$COLUMNS\",\"--SITE_LONGITUDE\":\"$SITE_LONGITUDE\",\"--SITE_LATITUDE\":\"$SITE_LATITUDE\",\"--OVERWRITE\":\"$OVERWRITE\",\"--extra-py-files\":\"s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/lluv_parser.py\""
+DEFAULT_ARGS+=",\"--additional-python-modules\":\"shapely\"}"
 
 run_aws glue create-job \
   --region $REGION \
@@ -383,7 +350,8 @@ run_aws glue create-job \
   --role $GLUE_ROLE_NAME \
   --command "Name=glueetl,ScriptLocation=s3://$BUCKET_NAME/$PARQUET_PREFIX/scripts/parse_lluv_to_parquet_radial_metrics.py,PythonVersion=3" \
   --default-arguments "$DEFAULT_ARGS" \
-  --max-capacity 20 \
+  --number-of-workers 6 \
+  --worker-type G.2X \
   --profile $PROFILE
 
 # Captura el output y extrae el job_run_id
@@ -429,4 +397,3 @@ fi
 CMD+=" --db-name YOUR_ATHENA_DB"
 echo "To load the generated radial metrics into an Athena database, run:"
 echo "  $CMD"
-
