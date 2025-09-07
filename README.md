@@ -28,7 +28,7 @@ By using open standards (**GeoParquet** for data and **STAC** for metadata), thi
 
 Each Parquet dataset is stored under a separate prefix on S3 (e.g. `.../radial_metrics/`, `.../header/`, `.../rng_info/`). The Parquet schema and file organization are further detailed in the [HF-EOLUS GeoParquet specification document].
 
-**STAC Catalog:** The ingestion follows the [HF-EOLUS STAC specification] to create a static STAC catalog for the ingested data. In brief, each radar **station** is represented as a STAC **Catalog** (a folder in the catalog hierarchy)[\[2\]]. Within each station catalog, one or more STAC **Collections** group Items by data batches or date ranges (e.g., a collection for a specific operational period of the radar)[\[2\]]. Each ingest run typically produces a new Collection (if data is ingested in temporal chunks) identified by station and date range or dataset version.
+**STAC Catalog:** The ingestion follows the [HF-EOLUS STAC specification] to create a static STAC catalog for the ingested data. In brief, each radar **station** is represented as a STAC **Catalog** (a folder in the catalog hierarchy)[\[2\]]. Within each station catalog, one or more STAC **Collections** group Items by data batches or date ranges (e.g., a collection for a specific operational period of the radar)[\[2\]]. Collections are explicitly defined by station and user-specified date ranges; you can therefore create arbitrary Collections by choosing any temporal window (e.g., months, years, or operational periods), independent of ingest run boundaries.
 
 For each time step (LLUV file timestamp), **three STAC Items** are created under the Collection[\[2\]]:
 
