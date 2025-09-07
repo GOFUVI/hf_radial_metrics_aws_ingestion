@@ -105,7 +105,6 @@ Suppose you have a collection of LLUV files for station **XYZ** stored in an S3 
       --input-prefix s3://mybucket/raw/XYZ/Radial_Metrics/* \
       --bucket-name mybucket \
       --parquet-prefix processed/XYZ \
-      --database hf_radar_db \
       --site-longitude -122.41 \
       --site-latitude 37.77 \
       --bear-values 0-360 \
@@ -115,7 +114,6 @@ In this command:
 
 - `--input-prefix`: S3 location of the LLUV files for station XYZ (the `*` ingests all files under that path)[\[5\]].
 - `--bucket-name` and `--parquet-prefix`: Where output Parquet files and STAC metadata will be stored (e.g., `s3://mybucket/processed/XYZ/` with `radial_metrics/`, `header/`, etc.).
-- `--database`: AWS Athena/Glue database name embedded in the sample command printed at the end (e.g., `hf_radar_db`).
 - Region: taken from the AWS CLI profile you use.
 - `--site-longitude` and `--site-latitude`: Radar site coordinates to embed the station location in data and STAC metadata.
 - `--bear-values` and `--max-range`: Optional filters; e.g., all bearings (0–360°) and limit echoes to within 200 km range.
@@ -130,8 +128,8 @@ In this command:
 
     scripts/ingest_hf_db.sh \
       --bucket-name mybucket \
-      --parquet-prefix processed/XYZ \
-      --database hf_radar_db
+      --assets-prefix processed/XYZ \
+      --db-name hf_radar_db
 
     This creates or updates the `header`, `radial_metrics`, and `rng_info` tables in Athena and runs `MSCK REPAIR` to load partitions.
 
@@ -144,7 +142,7 @@ In this command:
 
 (assuming `datetime` is a timestamp partition derived from each file's TimeStamp, and `pos_bragg` distinguishes the Bragg peaks).
 
-1.  **(Optional) Append new data:** If more LLUV files arrive (e.g., new data each day), you can run `ingest_hf.sh` again on the new files. By default, the script will **append** new Parquet files to the existing S3 location without deleting old data (so you can ingest incrementally). If you ever need to re-run and overwrite/replace the dataset, you can do so by clearing the output prefix or using the `--append-mode false` flag (if supported) to force a fresh write. Typically, you would schedule the ingestion script (via cron or AWS workflows) to run periodically for new data, using appropriate filters or prefixes to target just the new LLUV files.
+1.  **(Optional) Append new data:** If more LLUV files arrive (e.g., new data each day), run `ingest_hf.sh` again on the new files. By default, the script overwrites existing outputs. To process only new or incomplete files, pass `--overwrite false`. You might schedule the ingestion script (via cron or AWS workflows) to run periodically for new data, using appropriate filters or prefixes to target just the new LLUV files.
 
 2.  **Build the STAC catalog (station):** After one or more ingestion runs, you will have, in the S3 output prefix, a set of STAC JSON files (a Collection JSON for each run, and multiple Item JSONs in subfolders). To create a consolidated STAC catalog for station XYZ, run:
 
