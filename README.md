@@ -56,9 +56,9 @@ This toolkit is intended for use on **Linux** environments (tested on Linux shel
 
 -   **Bash & Unix tools:** The ingestion scripts are Bash shell scripts. Ensure you have **Bash (version 4+)** available. They also rely on GNU `getopt` for parsing long options and on `jq` (a JSON parsing tool) to handle AWS CLI outputs. Install `jq` via your package manager (e.g., `sudo apt-get install jq` on Debian/Ubuntu).
 
--   **Docker (optional):** Required **only** if you plan to run the `create_station_catalog.sh` or `create_stations_catalog.sh` scripts to build station or root catalogs. These scripts use Docker to run the PySTAC-based assembly in an isolated environment. Ensure Docker is installed and running if using this feature.
+-   **Docker (optional):** Required if you plan to run any STAC-building helpers: `generate_station_stac.sh`, `create_station_catalog.sh`, or `create_stations_catalog.sh`. These scripts use Docker to run the PySTAC-based generation/assembly (and supporting tools like pandas/pyarrow/shapely) in an isolated environment. Ensure Docker is installed and running if using this feature.
 
-In summary, to use these tools you need a Linux shell with AWS CLI and jq, plus an AWS account with appropriate privileges. Docker is required only for station catalog creation, and you do **not** need to set up a local Python environment, Spark cluster, or any database server -- AWS Glue and Athena services perform the heavy lifting in the cloud.
+In summary, to use these tools you need a Linux shell with AWS CLI and jq, plus an AWS account with appropriate privileges. Docker is required only for STAC JSON generation/assembly (via `generate_station_stac.sh`, `create_station_catalog.sh`, or `create_stations_catalog.sh`), and you do **not** need to set up a local Python environment, Spark cluster, or any database server -- AWS Glue and Athena services perform the heavy lifting in the cloud.
 
 ## Installation
 
