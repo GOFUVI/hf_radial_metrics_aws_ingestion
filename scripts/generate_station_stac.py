@@ -252,9 +252,40 @@ def main() -> None:
     stac_items_header = stac_root / "items" / "header"
     stac_items_rng = stac_root / "items" / "rng_info"
 
-    current = start_ts
-    while current <= end_ts:
-        ts_iso = current.strftime("%Y-%m-%dT%H:%M:%S")
+    # Build the list of timestamps present on disk and filter by [start, end]
+    def _decode_dir_ts(name: str) -> Optional[str]:
+        # name like "timestamp=YYYY-mm-dd HH%3AMM%3ASS"
+        if not name.startswith("timestamp="):
+            return None
+        raw = name.split("=", 1)[1]
+        iso = raw.replace(" ", "T").replace("%3A", ":")
+        try:
+            datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S")
+        except Exception:
+            return None
+        return iso
+
+    ts_set: set[str] = set()
+    for rel in [
+        "radial_metrics/pos_bragg=0",
+        "radial_metrics/pos_bragg=1",
+        "header",
+        "rng_info",
+    ]:
+        base = data_dir / rel
+        if not base.exists():
+            continue
+        for p in base.glob("timestamp=*"):
+            if p.is_dir():
+                iso = _decode_dir_ts(p.name)
+                if iso is not None:
+                    ts_set.add(iso)
+
+    ts_list = sorted(
+        [t for t in ts_set if start_ts <= datetime.strptime(t, "%Y-%m-%dT%H:%M:%S") <= end_ts]
+    )
+
+    for ts_iso in ts_list:
         # Directory names use a space instead of 'T' and encode ':' as '%3A'
         ts_dir_enc = ts_iso.replace('T', ' ').replace(":", "%3A")
         # File names use 'T' with ':' present
@@ -277,87 +308,108 @@ def main() -> None:
             except Exception:
                 pass
         else:
-            radial_path = data_dir / f"radial_metrics/pos_bragg=0/timestamp={ts_dir_enc}/{item_base}"
-            if radial_path.exists():
+            # Prefer pos_bragg=0 for geometry; fall back to pos_bragg=1
+            radial_path0 = data_dir / f"radial_metrics/pos_bragg=0/timestamp={ts_dir_enc}/{item_base}"
+            radial_path1 = data_dir / f"radial_metrics/pos_bragg=1/timestamp={ts_dir_enc}/{item_base}"
+            df = pd.DataFrame()
+            src_for_geom: Optional[Path] = None
+            if radial_path0.exists():
+                src_for_geom = radial_path0
+            elif radial_path1.exists():
+                src_for_geom = radial_path1
+            if src_for_geom is not None:
                 try:
-                    df = read_parquet_df(radial_path)
+                    df = read_parquet_df(src_for_geom)
                 except Exception:
                     df = pd.DataFrame()
-                if "geometry" in df.columns and not df.empty:
-                    geoms = df["geometry"].apply(wkb.loads)
-                    xs = geoms.apply(lambda g: g.x)
-                    ys = geoms.apply(lambda g: g.y)
-                    bbox_map[ts_iso] = (xs.min(), ys.min(), xs.max(), ys.max())
-                if radial_columns_template is None and not df.empty:
-                    cols_df = df.drop(columns=[c for c in ("LOND", "LATD") if c in df.columns])
-                    radial_columns_template = columns_template_from_df(cols_df, TABLE_COLUMNS_DESCRIPTIONS)
-                # Build and save radial item only if we have data
-                if not df.empty:
-                    geom = box(*bbox_map.get(ts_iso, (0, 0, 0, 0))) if ts_iso in bbox_map else None
-                    dt = datetime.strptime(ts_iso, "%Y-%m-%dT%H:%M:%S")
-                    if geom is not None:
-                        radial_item = pystac.Item(
-                            id=item_id,
-                            geometry=mapping(geom),
-                            bbox=list(bbox_map[ts_iso]),
-                            datetime=dt,
-                            properties={
-                                "hf_site:code": args.station,
-                                "hf_site:location": HF_SITE_LOCATION,
-                                "radial_metrics:filters": RADIAL_FILTERS,
-                            },
-                            collection=collection_id,
-                        )
-                        TableExtension.add_to(radial_item)
-                        radial_ext = TableExtension.ext(radial_item)
-                        radial_ext.primary_geometry = "geometry"
-                        if radial_columns_template:
-                            radial_ext.columns = radial_columns_template
-                        for k, v in item_props.items():
-                            radial_item.properties.setdefault(k, v)
-                        radial_item.add_asset(
-                            "neg_bragg_peak",
-                            pystac.Asset(
-                                href=f"../../../radial_metrics/pos_bragg=0/timestamp={ts_dir_enc}/{item_id}_0.parquet",
-                                media_type=pystac.MediaType.PARQUET,
-                                roles=["data"],
-                                title="Radial Metrics - Negative Bragg Peak",
-                            ),
-                        )
-                        radial_item.add_asset(
-                            "pos_bragg_peak",
-                            pystac.Asset(
-                                href=f"../../../radial_metrics/pos_bragg=1/timestamp={ts_dir_enc}/{item_id}_0.parquet",
-                                media_type=pystac.MediaType.PARQUET,
-                                roles=["data"],
-                                title="Radial Metrics - Positive Bragg Peak",
-                            ),
-                        )
-                        radial_item.add_link(
-                            pystac.Link(
-                                rel="collection",
-                                target="../../collection.json",
-                                media_type="application/json",
-                                title=collection_id,
-                            )
-                        )
-                        radial_item.add_link(
-                            pystac.Link(
-                                rel="describedby",
-                                target=f"../header/header_{item_id}.json",
-                                media_type="application/geo+json",
-                                title=f"header_{item_id}",
-                            )
-                        )
-                        radial_item.add_link(
-                            pystac.Link(
-                                rel="related",
-                                target=f"../rng_info/rng_info_{item_id}.json",
-                                media_type="application/geo+json",
-                                title=f"rng_info_{item_id}",
-                            )
-                        )
-                        radial_item.save_object(include_self_link=False, dest_href=str(radial_item_path))
+            if "geometry" in df.columns and not df.empty:
+                geoms = df["geometry"].apply(wkb.loads)
+                xs = geoms.apply(lambda g: g.x)
+                ys = geoms.apply(lambda g: g.y)
+                bbox_map[ts_iso] = (xs.min(), ys.min(), xs.max(), ys.max())
+            if radial_columns_template is None and not df.empty:
+                cols_df = df.drop(columns=[c for c in ("LOND", "LATD") if c in df.columns])
+                radial_columns_template = columns_template_from_df(cols_df, TABLE_COLUMNS_DESCRIPTIONS)
+            # Build and save radial item only if any parquet exists
+            if radial_path0.exists() or radial_path1.exists():
+                dt = datetime.strptime(ts_iso, "%Y-%m-%dT%H:%M:%S")
+                ts_bbox = bbox_map.get(ts_iso)
+                if ts_bbox:
+                    geom = box(*ts_bbox)
+                    bbox_vals = list(ts_bbox)
+                else:
+                    # Fallback to station point bbox
+                    geom = Point(*HF_SITE_LOCATION)
+                    bbox_vals = [
+                        HF_SITE_LOCATION[0],
+                        HF_SITE_LOCATION[1],
+                        HF_SITE_LOCATION[0],
+                        HF_SITE_LOCATION[1],
+                    ]
+                radial_item = pystac.Item(
+                    id=item_id,
+                    geometry=mapping(geom),
+                    bbox=bbox_vals,
+                    datetime=dt,
+                    properties={
+                        "hf_site:code": args.station,
+                        "hf_site:location": HF_SITE_LOCATION,
+                        "radial_metrics:filters": RADIAL_FILTERS,
+                    },
+                    collection=collection_id,
+                )
+                TableExtension.add_to(radial_item)
+                radial_ext = TableExtension.ext(radial_item)
+                radial_ext.primary_geometry = "geometry"
+                if radial_columns_template:
+                    radial_ext.columns = radial_columns_template
+                for k, v in item_props.items():
+                    radial_item.properties.setdefault(k, v)
+                if radial_path0.exists():
+                    radial_item.add_asset(
+                        "neg_bragg_peak",
+                        pystac.Asset(
+                            href=f"../../../radial_metrics/pos_bragg=0/timestamp={ts_dir_enc}/{item_id}_0.parquet",
+                            media_type=pystac.MediaType.PARQUET,
+                            roles=["data"],
+                            title="Radial Metrics - Negative Bragg Peak",
+                        ),
+                    )
+                if radial_path1.exists():
+                    radial_item.add_asset(
+                        "pos_bragg_peak",
+                        pystac.Asset(
+                            href=f"../../../radial_metrics/pos_bragg=1/timestamp={ts_dir_enc}/{item_id}_0.parquet",
+                            media_type=pystac.MediaType.PARQUET,
+                            roles=["data"],
+                            title="Radial Metrics - Positive Bragg Peak",
+                        ),
+                    )
+                radial_item.add_link(
+                    pystac.Link(
+                        rel="collection",
+                        target="../../collection.json",
+                        media_type="application/json",
+                        title=collection_id,
+                    )
+                )
+                radial_item.add_link(
+                    pystac.Link(
+                        rel="describedby",
+                        target=f"../header/header_{item_id}.json",
+                        media_type="application/geo+json",
+                        title=f"header_{item_id}",
+                    )
+                )
+                radial_item.add_link(
+                    pystac.Link(
+                        rel="related",
+                        target=f"../rng_info/rng_info_{item_id}.json",
+                        media_type="application/geo+json",
+                        title=f"rng_info_{item_id}",
+                    )
+                )
+                radial_item.save_object(include_self_link=False, dest_href=str(radial_item_path))
 
         # ----------------------- HEADER -----------------------
         header_item_path = stac_items_header / f"header_{item_id}.json"
@@ -507,7 +559,7 @@ def main() -> None:
                     )
                     rng_item.save_object(include_self_link=False, dest_href=str(rng_item_path))
 
-        current += timedelta(hours=1)
+    # End per-timestamp loop
 
     # Add navigation links between neighbouring items
     add_navigation_links(stac_items_radial, "radial_metrics")
@@ -545,7 +597,7 @@ def main() -> None:
             catalog.add_link(
                 pystac.Link(
                     rel="item",
-                    target=name,
+                    target=f"./{name}",
                     media_type="application/geo+json",
                     title=name.replace(".json", ""),
                 )
@@ -555,15 +607,32 @@ def main() -> None:
     _add_links_for(stac_items_header, "header", header_catalog)
     _add_links_for(stac_items_rng, "rng_info", rng_catalog)
 
+    # Ensure subcatalogs have parent/root links pointing to the collection
+    rel_collection_href = "../../collection.json"
+    def _ensure_parent_root_links(cat: pystac.Catalog) -> None:
+        # Drop existing parent/root to avoid duplicates
+        cat.links = [l for l in cat.links if l.rel not in {"parent", "root"}]
+        cat.add_link(
+            pystac.Link(
+                rel="parent",
+                target=rel_collection_href,
+                media_type="application/json",
+                title=collection_id,
+            )
+        )
+        cat.add_link(
+            pystac.Link(
+                rel="root",
+                target=rel_collection_href,
+                media_type="application/json",
+                title=collection_id,
+            )
+        )
 
-    # Save catalogs and validate
-    radial_catalog.save_object(include_self_link=False, dest_href=str(stac_root / "items" / "radial_metrics" / "catalog.json"))
-    header_catalog.save_object(include_self_link=False, dest_href=str(stac_root / "items" / "header" / "catalog.json"))
-    rng_catalog.save_object(include_self_link=False, dest_href=str(stac_root / "items" / "rng_info" / "catalog.json"))
+    _ensure_parent_root_links(radial_catalog)
+    _ensure_parent_root_links(header_catalog)
+    _ensure_parent_root_links(rng_catalog)
 
-    radial_catalog.validate()
-    header_catalog.validate()
-    rng_catalog.validate()
 
     # ----------------------- COLLECTION -----------------------
     # Spatial extent: compute from all existing radial items to include previous runs
@@ -618,7 +687,7 @@ def main() -> None:
     collection.add_link(
         pystac.Link(
             rel="child",
-            target="items/radial_metrics/catalog.json",
+            target="./items/radial_metrics/catalog.json",
             media_type="application/json",
             title="Radial Metrics Items",
         )
@@ -626,7 +695,7 @@ def main() -> None:
     collection.add_link(
         pystac.Link(
             rel="child",
-            target="items/header/catalog.json",
+            target="./items/header/catalog.json",
             media_type="application/json",
             title="Header Items",
         )
@@ -634,7 +703,7 @@ def main() -> None:
     collection.add_link(
         pystac.Link(
             rel="child",
-            target="items/rng_info/catalog.json",
+            target="./items/rng_info/catalog.json",
             media_type="application/json",
             title="Range Info Items",
         )
@@ -643,6 +712,24 @@ def main() -> None:
     # subcatalogs to fixed locations and link them relatively like the ingestion job.
     (stac_root).mkdir(parents=True, exist_ok=True)
     collection.save_object(include_self_link=False, dest_href=str(stac_root / "collection.json"))
+
+    # ----------------------- SAVE SUBCATALOGS -----------------------
+    # Set self HREFs before saving to satisfy PySTAC when relative links exist
+    radial_href = str(stac_root / "items" / "radial_metrics" / "catalog.json")
+    header_href = str(stac_root / "items" / "header" / "catalog.json")
+    rng_href = str(stac_root / "items" / "rng_info" / "catalog.json")
+    radial_catalog.set_self_href(radial_href)
+    header_catalog.set_self_href(header_href)
+    rng_catalog.set_self_href(rng_href)
+
+    # Save catalogs and validate
+    radial_catalog.save_object(include_self_link=False, dest_href=radial_href)
+    header_catalog.save_object(include_self_link=False, dest_href=header_href)
+    rng_catalog.save_object(include_self_link=False, dest_href=rng_href)
+
+    radial_catalog.validate()
+    header_catalog.validate()
+    rng_catalog.validate()
 
 
 if __name__ == "__main__":

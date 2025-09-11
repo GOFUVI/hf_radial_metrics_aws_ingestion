@@ -38,6 +38,7 @@ Options:
   --stac-item-properties-json FILE  Extra STAC item properties JSON.
   --stac-collection-properties-json FILE  Extra STAC collection properties JSON.
   --overwrite BOOL                  Whether to overwrite existing item JSONs (default: false).
+  --skip-initial-sync               Skip initial S3 -> local data sync (use existing /data).
   --profile PROFILE                 AWS profile (default: default).
   --log-dir LOG_DIR                 Directory for logs (default: current directory).
   --help                            Show this help.
@@ -74,6 +75,7 @@ ITEM_PROPS=""
 COLL_PROPS=""
 
 OVERWRITE="false"
+SKIP_INITIAL_SYNC="false"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --bucket-name) BUCKET="$2"; shift 2;;
@@ -90,6 +92,7 @@ while [[ $# -gt 0 ]]; do
         --stac-item-properties-json) ITEM_PROPS="$2"; shift 2;;
         --stac-collection-properties-json) COLL_PROPS="$2"; shift 2;;
         --overwrite) OVERWRITE="$2"; shift 2;;
+        --skip-initial-sync) SKIP_INITIAL_SYNC="true"; shift 1;;
         --profile) PROFILE="$2"; shift 2;;
         --log-dir) LOG_DIR="$2"; shift 2;;
         --help) usage; exit 0;;
@@ -185,12 +188,16 @@ if [ $end_epoch -lt $start_epoch ]; then
     echo "End timestamp must be after start" >&2; exit 1
 fi
 
-for dataset in radial_metrics/pos_bragg=0 radial_metrics/pos_bragg=1 header rng_info; do
-    src="s3://$BUCKET/$PREFIX/${dataset}/"
-    dest="$OUT_DIR/${dataset}/"
-    log "Syncing $src"
-    run_aws s3 sync "$src" "$dest" --profile "$PROFILE" >/dev/null || true
-done
+if [ "$SKIP_INITIAL_SYNC" = "true" ]; then
+    log "Skipping initial S3 -> local sync as requested"
+else
+    for dataset in radial_metrics/pos_bragg=0 radial_metrics/pos_bragg=1 header rng_info; do
+        src="s3://$BUCKET/$PREFIX/${dataset}/"
+        dest="$OUT_DIR/${dataset}/"
+        log "Syncing $src"
+        run_aws s3 sync "$src" "$dest" --profile "$PROFILE" >/dev/null || true
+    done
+fi
 
 # Build Docker image for STAC generation
 IMAGE="stac-generator"
